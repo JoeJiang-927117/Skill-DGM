@@ -37,7 +37,9 @@
 </p>
 
 <p>
+  <a href="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-2563EB?style=flat-square" /></a>
+  <a href="https://github.com/JoeJiang-927117/Skill-DGM/releases/latest"><img alt="Release" src="https://img.shields.io/badge/Release-v0.1.0-059669?style=flat-square" /></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" />
   <img alt="Standard SKILL.md" src="https://img.shields.io/badge/Format-Standard_SKILL.md-0EA5E9?style=flat-square" />
   <img alt="Compatible Runtimes" src="https://img.shields.io/badge/Compatible-Claude_Code_%7C_Codex_%7C_Cursor_%7C_Antigravity-4F46E5?style=flat-square" />
@@ -156,11 +158,36 @@ skill-dgm evolve ./examples/csv-cleaner-skill \
   --runner mock \
   --generations 4
 
-# 3. Inspect the Darwinian Archive lineage tree
+# 3. Inspect the Darwinian Archive lineage tree & render SVG evolution curve
 skill-dgm tree --state-dir .skill-dgm
+skill-dgm report --state-dir .skill-dgm -o ./evolution-report.svg
 
 # 4. Export the best Skill snapshot cleanly (zero .skill-dgm pollution)
 skill-dgm export --state-dir .skill-dgm --best -o ./dist/csv-cleaner-skill
+```
+
+### Run With Real LLMs (OpenAI / DeepSeek / Qwen / Ollama / Claude Code)
+
+Works with **any OpenAI-compatible API** out of the box (zero extra SDK needed; see [`.env.example`](./.env.example)):
+
+```bash
+export SKILL_DGM_BASE_URL="https://api.deepseek.com/v1"
+export SKILL_DGM_API_KEY="sk-..."
+export SKILL_DGM_MODEL="deepseek-chat"
+
+# Real multi-turn tool-using agent + real LLMMutator
+skill-dgm evolve ./examples/csv-cleaner-skill \
+  --bench ./examples/csv-cleaner-bench/bench.yaml \
+  --runner openai \
+  --mutator llm \
+  --generations 10 \
+  --budget 2.0
+
+# Or run via headless Claude Code CLI
+skill-dgm evolve ./examples/csv-cleaner-skill \
+  --bench ./examples/csv-cleaner-bench/bench.yaml \
+  --runner claude-code \
+  --mutator llm
 ```
 
 ### Bundled Examples
@@ -187,8 +214,9 @@ Building reliable, auditable AI Agents requires two orthogonal pillars — **Mem
 
 ## 🗺️ Roadmap
 
-- [x] **Phase 1 — Core v3 Kernel**: 4 immutable Pydantic primitives, content-addressed cache, L0/L1 funnel gates, Darwinian Archive + specialist protection, No-Skill Baseline Lift, `SCRIPTIFY` & empirical `ABLATE`, CLI, and 2 runnable examples.
-- [ ] **Phase 2 — Real LLM & External CLI Ecosystem**: OpenAI / Anthropic / Gemini API `BuiltinRunner` & `LLMMutator`, L1/L2 adapters for `claude-code` / `codex` with sandbox side-channel `skill_usage`, dynamic seed `generators`, and `imported_trace` cold-start benchmark builder.
+- [x] **Phase 1 — Core v3 Kernel**: 4 immutable Pydantic primitives, content-addressed cache, L0/L1 funnel gates, Darwinian Archive + specialist protection, No-Skill Baseline Lift, `SCRIPTIFY` & empirical `ABLATE`, SVG `report`, GitHub Actions CI, CLI, and 2 runnable examples.
+- [x] **Phase 2a — Real LLM & External CLI Runners**: Zero-SDK `OpenAICompatibleRunner` (OpenAI / DeepSeek / Qwen / Ollama), `LLMMutator` with negative-memory injection, and `ClaudeCodeRunner` stream-json adapter.
+- [ ] **Phase 2b — Cold-Start & Dynamic Benchmarks**: Dynamic seed `generators`, `imported_trace` cold-start benchmark converter (`skill-dgm init-bench`), and sandbox side-channel `skill_usage` audit for blackbox CLIs.
 - [ ] **Phase 3 — Homoiconic Meta-DGM & Co-Evolution**: Self-referential `skill-evolver` Meta-Skill evolution driven by `roi_gain_per_dollar`, plus saturation-triggered adversarial task co-evolution.
 
 ---

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Skill-DGM
+        run: pip install -e .
+
+      - name: Run unit and integration tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Lint bundled example Skills (L0 & L1 gates)
+        run: |
+          skill-dgm lint ./examples/csv-cleaner-skill --bench ./examples/csv-cleaner-bench/bench.yaml
+          skill-dgm lint ./examples/json-migrator-skill --bench ./examples/json-migrator-bench/bench.yaml
+
+      - name: Run end-to-end evolution + SVG report smoke test
+        run: |
+          skill-dgm evolve ./examples/csv-cleaner-skill \
+            --bench ./examples/csv-cleaner-bench/bench.yaml \
+            --runner mock \
+            --generations 4 \
+            --state-dir /tmp/ci-skill-dgm
+          skill-dgm report --state-dir /tmp/ci-skill-dgm -o /tmp/ci-report.svg
+          skill-dgm export --state-dir /tmp/ci-skill-dgm --best -o /tmp/ci-exported
+          test -s /tmp/ci-report.svg
+          test -f /tmp/ci-exported/SKILL.md

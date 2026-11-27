@@ -37,7 +37,9 @@
 </p>
 
 <p>
+  <a href="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-2563EB?style=flat-square" /></a>
+  <a href="https://github.com/JoeJiang-927117/Skill-DGM/releases/latest"><img alt="Release" src="https://img.shields.io/badge/Release-v0.1.0-059669?style=flat-square" /></a>
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" />
   <img alt="Standard SKILL.md" src="https://img.shields.io/badge/规范兼容-标准_SKILL.md-0EA5E9?style=flat-square" />
   <img alt="Compatible Runtimes" src="https://img.shields.io/badge/生态兼容-Claude_Code_%7C_Codex_%7C_Cursor_%7C_Antigravity-4F46E5?style=flat-square" />
@@ -137,11 +139,36 @@ skill-dgm evolve ./examples/csv-cleaner-skill \
   --runner mock \
   --generations 4
 
-# 3. 查看达尔文进化树
+# 3. 查看达尔文进化树并导出 SVG 可视化进化曲线
 skill-dgm tree --state-dir .skill-dgm
+skill-dgm report --state-dir .skill-dgm -o ./evolution-report.svg
 
 # 4. 零污染导出最优标准 Skill
 skill-dgm export --state-dir .skill-dgm --best -o ./dist/csv-cleaner-skill
+```
+
+### 接入真实大模型（DeepSeek / OpenAI / 通义千问 / Ollama / Claude Code）
+
+内置零额外依赖的 **OpenAI 兼容接口适配器**（详见 [`.env.example`](./.env.example)）：
+
+```bash
+export SKILL_DGM_BASE_URL="https://api.deepseek.com/v1"
+export SKILL_DGM_API_KEY="sk-..."
+export SKILL_DGM_MODEL="deepseek-chat"
+
+# 真实多轮工具调用 Agent + 真实 LLMMutator
+skill-dgm evolve ./examples/csv-cleaner-skill \
+  --bench ./examples/csv-cleaner-bench/bench.yaml \
+  --runner openai \
+  --mutator llm \
+  --generations 10 \
+  --budget 2.0
+
+# 或直接调用无头 Claude Code CLI
+skill-dgm evolve ./examples/csv-cleaner-skill \
+  --bench ./examples/csv-cleaner-bench/bench.yaml \
+  --runner claude-code \
+  --mutator llm
 ```
 
 ---
@@ -161,8 +188,9 @@ skill-dgm export --state-dir .skill-dgm --best -o ./dist/csv-cleaner-skill
 
 ## 🗺️ 路线图
 
-- [x] **Phase 1 — v3 核心内核**：4 大不可变原语、内容寻址缓存、L0/L1 零成本门禁、达尔文归档与专家保护、No-Skill Baseline 净增益、`SCRIPTIFY` 与实证 `ABLATE`、CLI 与 2 套完整示例。
-- [ ] **Phase 2 — 真实大模型与外部 CLI 生态**：接入 OpenAI / Anthropic / Gemini API Runner 与 LLM Mutator，适配 `claude-code` / `codex`（L1/L2 观测 + 侧信道），动态种子 `generators` 与真实失败日志一键转评测集（`imported_trace`）。
+- [x] **Phase 1 — v3 核心内核**：4 大不可变原语、内容寻址缓存、L0/L1 零成本门禁、达尔文归档与专家保护、No-Skill Baseline 净增益、`SCRIPTIFY` 与实证 `ABLATE`、SVG 曲线报告、GitHub Actions CI、CLI 与 2 套完整示例。
+- [x] **Phase 2a — 真实大模型与外部 CLI 适配**：零额外依赖 `OpenAICompatibleRunner`（DeepSeek / OpenAI / Qwen / Ollama）、带反面记忆的 `LLMMutator`、`ClaudeCodeRunner` stream-json 适配器。
+- [ ] **Phase 2b — 冷启动与动态基准**：动态种子 `generators`、真实失败日志一键转评测集（`imported_trace`），以及面向黑盒 CLI 的沙盒侧信道 `skill_usage` 审计。
 - [ ] **Phase 3 — 同构 Meta-DGM 与对抗共进化**：开启 `skill-evolver` Meta-Skill 自指进化（直接以 `roi_gain_per_dollar` 为目标函数）+ 基准饱和自动出题共进化。
 
 ---
