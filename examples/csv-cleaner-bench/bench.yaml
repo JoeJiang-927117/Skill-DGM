@@ -1,0 +1,117 @@
+version: "3"
+name: "csv-cleaner-bench"
+
+runtime:
+  sandbox:
+    network: "none"
+    readonly_skill_dir: true
+    timeout_sec: 60
+    max_turns: 10
+
+ecosystem:
+  max_skill_lines: 400
+  max_description_tokens: 80
+  companion_skills:
+    - name: "excel-formatter"
+      difficulty: "hard"
+      description: "Format Excel .xlsx workbooks, charts, and formulas."
+    - name: "sql-helper"
+      difficulty: "easy"
+      description: "Optimize PostgreSQL queries and indexes."
+
+evaluation:
+  run_no_skill_baseline: true
+  trials:
+    smoke: 1
+    train: 1
+    holdout: 1
+  variance_penalty: 0.5
+  smoke_tags: ["smoke"]
+  promote_threshold: 0.4
+
+funnel:
+  run_script_self_tests: true
+  ablate_every_n_champions: 2
+
+fitness:
+  weights:
+    task_score: 0.85
+    trigger_score: 0.15
+  penalties:
+    line_overflow_penalty: 0.001
+    token_penalty_per_10k: 0.01
+
+trigger:
+  cases:
+    - id: "trig-csv-1"
+      split: "train"
+      prompt: "Clean this CSV file, strip UTF-8 BOM and normalize dates to YYYY-MM-DD"
+      expected: "trigger"
+    - id: "trig-excel-neg"
+      split: "train"
+      prompt: "Format Excel .xlsx workbooks with pivot charts and formulas"
+      expected: "ignore"
+    - id: "trig-sql-neg"
+      split: "train"
+      prompt: "Optimize PostgreSQL queries and indexes"
+      expected: "ignore"
+
+tasks:
+  - id: "core-utf8-preserve"
+    split: "train"
+    provenance: "human"
+    must_pass: true
+    weight: 1.5
+    tags: ["smoke", "encoding"]
+    prompt: "Clean raw.csv into clean.csv as UTF-8 without BOM."
+    workspace:
+      files:
+        "raw.csv": "\ufeffname,city\nAlice,Shanghai\nBob,Tokyo\n"
+    graders:
+      - type: "file_assert"
+        weight: 1.0
+        checks:
+          - path: "clean.csv"
+            exists: true
+            encoding: "utf-8"
+            contains: ["Alice,Shanghai", "Bob,Tokyo"]
+
+  - id: "normalize-dates-and-nulls"
+    split: "train"
+    provenance: "human"
+    must_pass: false
+    weight: 2.0
+    tags: ["smoke", "dates"]
+    prompt: "Clean raw.csv into clean.csv: normalize YYYY/M/D dates to YYYY-MM-DD and clear NULL/NaN values."
+    workspace:
+      files:
+        "raw.csv": "\ufeffname,signup_date,notes\nAlice,2024/3/5,NULL\nBob,2024/11/9,NaN\n"
+    graders:
+      - type: "file_assert"
+        weight: 1.0
+        checks:
+          - path: "clean.csv"
+            exists: true
+            encoding: "utf-8"
+            contains: ["2024-03-05", "2024-11-09"]
+            not_contains: ["NULL", "NaN"]
+
+  - id: "holdout-mixed-csv"
+    split: "holdout"
+    provenance: "human"
+    must_pass: false
+    weight: 1.0
+    tags: ["holdout"]
+    prompt: "Clean raw.csv into clean.csv with ISO dates and empty nulls."
+    workspace:
+      files:
+        "raw.csv": "\ufeffuser,joined,tag\nCarol,2025/1/2,NULL\n"
+    graders:
+      - type: "file_assert"
+        weight: 1.0
+        checks:
+          - path: "clean.csv"
+            exists: true
+            encoding: "utf-8"
+            contains: ["2025-01-02"]
+            not_contains: ["NULL"]

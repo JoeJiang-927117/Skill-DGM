@@ -1,0 +1,486 @@
+"""Sandbox Evaluator: isolated workspaces, post-execution graders, caching, and Lift."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Literal
+
+from skill_dgm.archive.store import ArchiveStore
+from skill_dgm.models import (
+    BenchConfig,
+    EvalReceipt,
+    EvalSummary,
+    FailureDigest,
+    GraderResult,
+    GraderSpec,
+    SkillSnapshot,
+    TaskSpec,
+    Trajectory,
+    WorkspaceDiff,
+)
+from skill_dgm.runners.base import AgentRunner
+from skill_dgm.skill.package import copy_skill_clean
+
+
+def compute_eval_key(
+    *,
+    skill_sha256: str,
+    task_hash: str,
+    seed: int,
+    trials: int,
+    runner_adapter: str,
+    model_name: str,
+) -> str:
+    raw = f"{skill_sha256}|{task_hash}|{seed}|{trials}|{runner_adapter}|{model_name}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _snapshot_workspace_files(workspace: Path) -> dict[str, bytes]:
+    result: dict[str, bytes] = {}
+    for p in workspace.rglob("*"):
+        if p.is_file():
+            result[p.relative_to(workspace).as_posix()] = p.read_bytes()
+    return result
+
+
+def _compute_workspace_diff(
+    before: dict[str, bytes], after: dict[str, bytes]
+) -> WorkspaceDiff:
+    created = sorted(k for k in after if k not in before)
+    deleted = sorted(k for k in before if k not in after)
+    modified = sorted(k for k in after if k in before and after[k] != before[k])
+    return WorkspaceDiff(created=created, modified=modified, deleted=deleted)
+
+
+def _run_file_assert(grader: GraderSpec, workspace: Path) -> GraderResult:
+    if not grader.checks:
+        return GraderResult(type="file_assert", weight=grader.weight, score=1.0, reason="No checks.")
+
+    passed_count = 0
+    failures: list[str] = []
+    for chk in grader.checks:
+        target = workspace / chk.path
+        ok = True
+        if chk.exists and not target.is_file():
+            failures.append(f"Missing expected file '{chk.path}'")
+            ok = False
+        elif not chk.exists and target.is_file():
+            failures.append(f"Unexpected file '{chk.path}' exists")
+            ok = False
+        elif target.is_file():
+            raw_bytes = target.read_bytes()
+            if chk.encoding:
+                try:
+                    # Reject UTF-8 BOM if plain utf-8 was requested
+                    if chk.encoding.lower() == "utf-8" and raw_bytes.startswith(b"\xef\xbb\xbf"):
+                        failures.append(f"'{chk.path}' still contains UTF-8 BOM bytes")
+                        ok = False
+                    text = raw_bytes.decode(chk.encoding)
+                except UnicodeDecodeError as exc:
+                    failures.append(f"'{chk.path}' failed {chk.encoding} decode: {exc}")
+                    ok = False
+                    text = ""
+            else:
+                text = raw_bytes.decode("utf-8", errors="replace")
+
+            if ok:
+                for sub in chk.contains:
+                    if sub not in text:
+                        failures.append(f"'{chk.path}' missing substring {sub!r}")
+                        ok = False
+                for bad in chk.not_contains:
+                    if bad in text:
+                        failures.append(f"'{chk.path}' still contains forbidden {bad!r}")
+                        ok = False
+                if chk.regex_match and not re.search(chk.regex_match, text):
+                    failures.append(f"'{chk.path}' did not match regex /{chk.regex_match}/")
+                    ok = False
+
+        if ok:
+            passed_count += 1
+
+    score = passed_count / len(grader.checks)
+    reason = (
+        f"All {len(grader.checks)} file assertions passed."
+        if not failures
+        else "; ".join(failures)
+    )
+    return GraderResult(type="file_assert", weight=grader.weight, score=score, reason=reason)
+
+
+def _run_command_grader(
+    grader: GraderSpec, workspace: Path, bench_dir: Path, timeout_sec: int
+) -> GraderResult:
+    if not grader.run:
+        return GraderResult(type="command", weight=grader.weight, score=0.0, reason="Empty command.")
+
+    cmd = grader.run.replace("$BENCH_DIR", str(bench_dir))
+    proc = subprocess.run(
+        cmd,
+        shell=True,
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=timeout_sec,
+    )
+    stdout_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if stdout_lines:
+        try:
+            parsed = json.loads(stdout_lines[-1])
+            if isinstance(parsed, dict) and "score" in parsed:
+                score = max(0.0, min(1.0, float(parsed["score"])))
+                reason = str(parsed.get("reason", "Structured command grader result."))
+                return GraderResult(type="command", weight=grader.weight, score=score, reason=reason)
+        except json.JSONDecodeError:
+            pass
+
+    score = 1.0 if proc.returncode == 0 else 0.0
+    detail = (proc.stdout + " " + proc.stderr).strip()[:300]
+    reason = detail or f"exit_code={proc.returncode}"
+    return GraderResult(type="command", weight=grader.weight, score=score, reason=reason)
+
+
+class Evaluator:
+    """Runs tasks in isolated sandboxes with content-addressed caching & Baseline Lift."""
+
+    def __init__(
+        self,
+        bench: BenchConfig,
+        bench_dir: Path,
+        runner: AgentRunner,
+        archive: ArchiveStore,
+    ) -> None:
+        self.bench = bench
+        self.bench_dir = bench_dir
+        self.runner = runner
+        self.archive = archive
+
+    def _prepare_workspace(self, task: TaskSpec, workspace: Path) -> None:
+        if task.workspace.fixture_dir:
+            src = (self.bench_dir / task.workspace.fixture_dir).resolve()
+            if src.is_dir():
+                shutil.copytree(src, workspace, dirs_exist_ok=True)
+        for rel_path, content in task.workspace.files.items():
+            dst = workspace / rel_path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8")
+        if task.workspace.setup_cmd:
+            subprocess.run(
+                task.workspace.setup_cmd,
+                shell=True,
+                cwd=workspace,
+                check=True,
+                timeout=30,
+            )
+
+    def _grade_workspace(self, task: TaskSpec, workspace: Path) -> tuple[float, list[GraderResult]]:
+        results: list[GraderResult] = []
+        for grader in task.graders:
+            if grader.type == "file_assert":
+                results.append(_run_file_assert(grader, workspace))
+            elif grader.type == "command":
+                results.append(
+                    _run_command_grader(
+                        grader,
+                        workspace,
+                        self.bench_dir,
+                        self.bench.runtime.sandbox.timeout_sec,
+                    )
+                )
+            else:
+                results.append(
+                    GraderResult(
+                        type=grader.type,
+                        weight=grader.weight,
+                        score=0.0,
+                        reason=f"Grader '{grader.type}' requires LLM judge configuration.",
+                    )
+                )
+        total_weight = sum(r.weight for r in results) or 1.0
+        weighted = sum(r.score * r.weight for r in results) / total_weight
+        return round(weighted, 4), results
+
+    def evaluate_task(
+        self,
+        *,
+        skill_dir: Path | None,
+        skill_sha256: str,
+        task: TaskSpec,
+        trials: int,
+        baseline_score: float = 0.0,
+        seed: int = 0,
+    ) -> EvalReceipt:
+        eval_key = compute_eval_key(
+            skill_sha256=skill_sha256,
+            task_hash=task.content_hash(),
+            seed=seed,
+            trials=trials,
+            runner_adapter=self.runner.adapter_name,
+            model_name=self.runner.model_name,
+        )
+        cached = self.archive.get_cached_receipt(eval_key)
+        if cached is not None:
+            lift = round(cached.robust_score - baseline_score, 4)
+            return cached.model_copy(
+                update={"baseline_score": baseline_score, "lift_vs_baseline": lift}
+            )
+
+        runs: list[Trajectory] = []
+        scores: list[float] = []
+        total_cost = 0.0
+        total_tokens = 0
+
+        for _ in range(trials):
+            with tempfile.TemporaryDirectory(prefix="skill_dgm_sandbox_") as tmp:
+                tmp_path = Path(tmp)
+                workspace = tmp_path / "workspace"
+                workspace.mkdir()
+                self._prepare_workspace(task, workspace)
+                before_files = _snapshot_workspace_files(workspace)
+
+                mounted_skill: Path | None = None
+                if skill_dir is not None:
+                    # Isolate a separate copy so tasks can never mutate the source Skill dir
+                    mounted_skill = tmp_path / "skill_ro"
+                    copy_skill_clean(skill_dir, mounted_skill)
+
+                traj = self.runner.run_task(
+                    skill_dir=mounted_skill,
+                    skill_sha256=skill_sha256,
+                    task=task,
+                    workspace_dir=workspace,
+                    timeout_sec=self.bench.runtime.sandbox.timeout_sec,
+                )
+                after_files = _snapshot_workspace_files(workspace)
+                diff = _compute_workspace_diff(before_files, after_files)
+                score, grader_results = self._grade_workspace(task, workspace)
+
+                traj = traj.model_copy(
+                    update={
+                        "workspace_diff": diff,
+                        "score": score,
+                        "passed": score >= 0.999,
+                        "grader_results": grader_results,
+                    }
+                )
+                runs.append(traj)
+                scores.append(score)
+                total_cost += traj.metrics.cost_usd
+                total_tokens += traj.metrics.input_tokens + traj.metrics.output_tokens
+
+        mean_score = sum(scores) / len(scores)
+        variance = sum((s - mean_score) ** 2 for s in scores) / len(scores)
+        std_score = math.sqrt(variance)
+        robust_score = max(0.0, mean_score - self.bench.evaluation.variance_penalty * std_score)
+        is_flaky = any(s >= 0.999 for s in scores) and any(s < 0.999 for s in scores)
+
+        receipt = EvalReceipt(
+            eval_key=eval_key,
+            skill_sha256=skill_sha256,
+            task_id=task.id,
+            observability_level=self.runner.observability_level,
+            trials=trials,
+            mean_score=round(mean_score, 4),
+            std_score=round(std_score, 4),
+            robust_score=round(robust_score, 4),
+            baseline_score=round(baseline_score, 4),
+            lift_vs_baseline=round(robust_score - baseline_score, 4),
+            is_flaky=is_flaky,
+            total_cost_usd=round(total_cost, 6),
+            total_tokens=total_tokens,
+            runs=runs,
+            from_cache=False,
+        )
+        self.archive.put_cached_receipt(receipt)
+        return receipt
+
+    def ensure_baseline(self) -> dict[str, float]:
+        """Run or load No-Skill Baseline across all train tasks (Step 0)."""
+        baseline = self.archive.load_baseline()
+        train_tasks = self.bench.tasks_by_split("train")
+        updated = False
+        for task in train_tasks:
+            if task.id not in baseline:
+                receipt = self.evaluate_task(
+                    skill_dir=None,
+                    skill_sha256="NO_SKILL_BASELINE",
+                    task=task,
+                    trials=1,
+                    baseline_score=0.0,
+                )
+                baseline[task.id] = receipt.robust_score
+                updated = True
+        if updated:
+            self.archive.save_baseline(baseline)
+        return baseline
+
+    def evaluate_trigger(self, snapshot: SkillSnapshot) -> float:
+        """L2 lightweight routing check against trigger.cases + companion_skills."""
+        cases = [c for c in self.bench.trigger.cases if c.split == "train"]
+        if not cases:
+            return 1.0
+
+        # Deterministic keyword overlap routing baseline (replaced by LLM router in Phase 2)
+        target_tokens = set(re.findall(r"[a-zA-Z0-9\u4e00-\u9fff]+", snapshot.description.lower()))
+        comp_tokens = [
+            set(re.findall(r"[a-zA-Z0-9\u4e00-\u9fff]+", c.description.lower()))
+            for c in self.bench.ecosystem.companion_skills
+        ]
+
+        correct = 0
+        for case in cases:
+            prompt_tokens = set(re.findall(r"[a-zA-Z0-9\u4e00-\u9fff]+", case.prompt.lower()))
+            t_overlap = len(prompt_tokens & target_tokens)
+            max_comp = max((len(prompt_tokens & ct) for ct in comp_tokens), default=0)
+            predicted_trigger = t_overlap > max_comp and t_overlap > 0
+            if (case.expected == "trigger" and predicted_trigger) or (
+                case.expected == "ignore" and not predicted_trigger
+            ):
+                correct += 1
+        return round(correct / len(cases), 4)
+
+    def evaluate_skill(
+        self,
+        *,
+        skill_dir: Path,
+        snapshot: SkillSnapshot,
+        split: Literal["smoke", "train", "holdout"] = "train",
+        extra_task_ids: list[str] | None = None,
+    ) -> EvalSummary:
+        baseline = (
+            self.ensure_baseline()
+            if self.bench.evaluation.run_no_skill_baseline and split != "holdout"
+            else {}
+        )
+
+        if split == "smoke":
+            smoke_tags = set(self.bench.evaluation.smoke_tags)
+            extra = set(extra_task_ids or [])
+            tasks = [
+                t
+                for t in self.bench.tasks_by_split("train")
+                if (set(t.tags) & smoke_tags) or (t.id in extra)
+            ]
+            if not tasks:
+                tasks = self.bench.tasks_by_split("train")[:2]
+            trials = self.bench.evaluation.trials.smoke
+        else:
+            tasks = self.bench.tasks_by_split(split)
+            trials = (
+                self.bench.evaluation.trials.train
+                if split == "train"
+                else self.bench.evaluation.trials.holdout
+            )
+
+        receipts: list[EvalReceipt] = []
+        per_task_scores: dict[str, float] = {}
+        failed_must_pass: list[str] = []
+        weighted_sum = 0.0
+        total_weight = 0.0
+        lift_sum = 0.0
+        total_cost = 0.0
+        total_tokens = 0
+
+        for task in tasks:
+            base = baseline.get(task.id, 0.0)
+            receipt = self.evaluate_task(
+                skill_dir=skill_dir,
+                skill_sha256=snapshot.sha256,
+                task=task,
+                trials=trials,
+                baseline_score=base,
+            )
+            receipts.append(receipt)
+            per_task_scores[task.id] = receipt.robust_score
+            weighted_sum += receipt.robust_score * task.weight
+            total_weight += task.weight
+            lift_sum += receipt.lift_vs_baseline
+            total_cost += receipt.total_cost_usd
+            total_tokens += receipt.total_tokens
+            if task.must_pass and receipt.robust_score < 0.999:
+                failed_must_pass.append(task.id)
+
+        mean_task_score = (weighted_sum / total_weight) if total_weight else 0.0
+        mean_lift = (lift_sum / len(receipts)) if receipts else 0.0
+        trigger_score = self.evaluate_trigger(snapshot)
+
+        # Composite Fitness with length & token penalties
+        w = self.bench.fitness.weights
+        p = self.bench.fitness.penalties
+        overflow_lines = max(
+            0, snapshot.stats.skill_md_lines - self.bench.ecosystem.max_skill_lines
+        )
+        length_pen = overflow_lines * p.line_overflow_penalty
+        token_pen = (total_tokens / 10000.0) * p.token_penalty_per_10k
+        # Tiny tie-breaker encouraging leaner SKILL.md even below the hard line cap
+        conciseness_pen = snapshot.stats.skill_md_lines * 0.0001
+        fitness = (
+            w.task_score * mean_task_score
+            + w.trigger_score * trigger_score
+            - length_pen
+            - token_pen
+            - conciseness_pen
+        )
+
+        return EvalSummary(
+            skill_sha256=snapshot.sha256,
+            split=split,
+            fitness=round(fitness, 4),
+            mean_task_score=round(mean_task_score, 4),
+            mean_lift=round(mean_lift, 4),
+            trigger_score=trigger_score,
+            must_pass_ok=len(failed_must_pass) == 0,
+            failed_must_pass=failed_must_pass,
+            per_task_scores=per_task_scores,
+            total_cost_usd=round(total_cost, 6),
+            receipts=receipts,
+        )
+
+
+def distill_failures(summary: EvalSummary, tasks: list[TaskSpec]) -> list[FailureDigest]:
+    """Compress raw EvalReceipts into compact high-SNR FailureDigests (<1KB each)."""
+    task_map = {t.id: t for t in tasks}
+    digests: list[FailureDigest] = []
+    for receipt in summary.receipts:
+        if receipt.robust_score >= 0.999 and not receipt.is_flaky:
+            continue
+        task = task_map.get(receipt.task_id)
+        if not task or not receipt.runs:
+            continue
+
+        # Pick worst run as primary failure evidence
+        worst_run = min(receipt.runs, key=lambda r: r.score)
+        error_steps = [
+            f"step {s.seq} ({s.raw_tool_name or s.kind}): {s.output_preview or ''}"
+            for s in worst_run.steps
+            if s.is_error
+        ]
+        failed_graders = [
+            f"[{g.type} score={g.score:.2f}] {g.reason}"
+            for g in worst_run.grader_results
+            if g.score < 0.999
+        ]
+        llm_turns = [s.content for s in worst_run.steps if s.kind == "llm_turn" and s.content]
+        final_turn = llm_turns[-1][:300] if llm_turns else ""
+
+        digests.append(
+            FailureDigest(
+                task_id=task.id,
+                prompt=task.prompt,
+                robust_score=receipt.robust_score,
+                lift_vs_baseline=receipt.lift_vs_baseline,
+                is_flaky=receipt.is_flaky,
+                skill_usage=worst_run.skill_usage,
+                error_steps=error_steps,
+                failed_graders=failed_graders,
+                final_turn_summary=final_turn,
+            )
+        )
+    return digests
