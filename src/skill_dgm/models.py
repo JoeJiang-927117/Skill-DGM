@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def utc_now_iso() -> str:
@@ -72,7 +72,7 @@ class CompanionSkill(BaseModel):
 
 class SandboxConfig(BaseModel):
     network: Literal["none", "allow"] = "none"
-    readonly_skill_dir: bool = True
+    readonly_skill_dir: Literal[True] = True
     timeout_sec: int = 120
     max_turns: int = 15
 
@@ -183,6 +183,14 @@ class BenchConfig(BaseModel):
     fitness: FitnessConfig = Field(default_factory=FitnessConfig)
     trigger: TriggerConfig = Field(default_factory=TriggerConfig)
     tasks: list[TaskSpec] = Field(default_factory=list)
+
+    @field_validator("tasks")
+    @classmethod
+    def validate_graders(cls, tasks: list[TaskSpec]) -> list[TaskSpec]:
+        for task in tasks:
+            if any(g.type == "llm_judge" for g in task.graders):
+                raise ValueError(f"Task {task.id}: llm_judge is not implemented")
+        return tasks
 
     @classmethod
     def from_yaml(cls, path: Path) -> BenchConfig:
@@ -311,7 +319,7 @@ class EvalSummary(BaseModel):
     fitness: float
     mean_task_score: float
     mean_lift: float
-    trigger_score: float = 1.0
+    trigger_score: float | None = None
     must_pass_ok: bool = True
     failed_must_pass: list[str] = Field(default_factory=list)
     per_task_scores: dict[str, float] = Field(default_factory=dict)

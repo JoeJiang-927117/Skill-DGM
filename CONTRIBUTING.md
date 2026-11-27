@@ -4,10 +4,13 @@ Thanks for your interest in contributing to **Skill-DGM**! This guide covers loc
 
 ## Local Setup
 
+Skill scripts and script self-tests require a local Linux Docker daemon with access to the task directories.
+
 ```bash
 git clone https://github.com/JoeJiang-927117/Skill-DGM.git
 cd Skill-DGM
 pip install -e ".[dev]"
+docker pull python:3.12-slim
 ```
 
 Run the test suite (works with either `pytest` or stdlib `unittest`):

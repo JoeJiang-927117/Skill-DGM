@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -26,6 +26,7 @@ from skill_dgm.models import (
     WorkspaceDiff,
 )
 from skill_dgm.runners.base import AgentRunner
+from skill_dgm.sandbox import IMAGE, check_workspace, run_isolated, runner_network
 from skill_dgm.skill.package import copy_skill_clean
 
 
@@ -43,10 +44,12 @@ def compute_eval_key(
 
 
 def _snapshot_workspace_files(workspace: Path) -> dict[str, bytes]:
+    check_workspace(workspace)
     result: dict[str, bytes] = {}
     for p in workspace.rglob("*"):
         if p.is_file():
-            result[p.relative_to(workspace).as_posix()] = p.read_bytes()
+            with p.open("rb") as stream:
+                result[p.relative_to(workspace).as_posix()] = hashlib.file_digest(stream, "sha256").digest()
     return result
 
 
@@ -121,14 +124,8 @@ def _run_command_grader(
     if not grader.run:
         return GraderResult(type="command", weight=grader.weight, score=0.0, reason="Empty command.")
 
-    cmd = grader.run.replace("$BENCH_DIR", str(bench_dir))
-    proc = subprocess.run(
-        cmd,
-        shell=True,
-        cwd=workspace,
-        capture_output=True,
-        text=True,
-        timeout=timeout_sec,
+    proc = run_isolated(
+        ["sh", "-c", grader.run], workspace=workspace, bench=bench_dir, timeout=timeout_sec
     )
     stdout_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
     if stdout_lines:
@@ -172,13 +169,8 @@ class Evaluator:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(content, encoding="utf-8")
         if task.workspace.setup_cmd:
-            subprocess.run(
-                task.workspace.setup_cmd,
-                shell=True,
-                cwd=workspace,
-                check=True,
-                timeout=30,
-            )
+            proc = run_isolated(["sh", "-c", task.workspace.setup_cmd], workspace=workspace, timeout=30)
+            proc.check_returncode()
 
     def _grade_workspace(self, task: TaskSpec, workspace: Path) -> tuple[float, list[GraderResult]]:
         results: list[GraderResult] = []
@@ -195,17 +187,36 @@ class Evaluator:
                     )
                 )
             else:
-                results.append(
-                    GraderResult(
-                        type=grader.type,
-                        weight=grader.weight,
-                        score=0.0,
-                        reason=f"Grader '{grader.type}' requires LLM judge configuration.",
-                    )
-                )
+                raise ValueError(f"Unsupported grader: {grader.type}")
         total_weight = sum(r.weight for r in results) or 1.0
         weighted = sum(r.score * r.weight for r in results) / total_weight
         return round(weighted, 4), results
+
+    def _receipt_inputs(self, task: TaskSpec) -> tuple[str, bool]:
+        inputs = {
+            "protocol": "docker-v1",
+            "task": task.content_hash(),
+            "runtime": self.bench.runtime.model_dump(mode="json"),
+            "variance_penalty": self.bench.evaluation.variance_penalty,
+            "endpoint": getattr(self.runner, "base_url", None),
+            "max_turns": getattr(self.runner, "max_turns", None),
+            "image": os.environ.get("SKILL_DGM_SANDBOX_IMAGE", IMAGE),
+            "claude_image": os.environ.get("SKILL_DGM_CLAUDE_IMAGE"),
+        }
+        directories = []
+        if any(g.type == "command" for g in task.graders):
+            directories.append(self.bench_dir)
+        if task.workspace.fixture_dir:
+            directories.append(self.bench_dir / task.workspace.fixture_dir)
+
+        digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
+        for directory in directories:
+            if self.archive.state_dir.resolve().is_relative_to(directory.resolve()):
+                # Each cache write would itself change the grader's inputs.
+                return digest.hexdigest(), False
+            for relative, content_digest in sorted(_snapshot_workspace_files(directory).items()):
+                digest.update(os.fsencode(relative) + b"\0" + content_digest)
+        return digest.hexdigest(), True
 
     def evaluate_task(
         self,
@@ -217,15 +228,18 @@ class Evaluator:
         baseline_score: float = 0.0,
         seed: int = 0,
     ) -> EvalReceipt:
+        if any(g.type == "llm_judge" for g in task.graders):
+            raise ValueError(f"Task {task.id}: llm_judge is not implemented")
+        task_hash, cacheable = self._receipt_inputs(task)
         eval_key = compute_eval_key(
             skill_sha256=skill_sha256,
-            task_hash=task.content_hash(),
+            task_hash=task_hash,
             seed=seed,
             trials=trials,
             runner_adapter=self.runner.adapter_name,
             model_name=self.runner.model_name,
         )
-        cached = self.archive.get_cached_receipt(eval_key)
+        cached = self.archive.get_cached_receipt(eval_key) if cacheable else None
         if cached is not None:
             lift = round(cached.robust_score - baseline_score, 4)
             return cached.model_copy(
@@ -251,13 +265,17 @@ class Evaluator:
                     mounted_skill = tmp_path / "skill_ro"
                     copy_skill_clean(skill_dir, mounted_skill)
 
-                traj = self.runner.run_task(
-                    skill_dir=mounted_skill,
-                    skill_sha256=skill_sha256,
-                    task=task,
-                    workspace_dir=workspace,
-                    timeout_sec=self.bench.runtime.sandbox.timeout_sec,
-                )
+                network_token = runner_network.set(self.bench.runtime.sandbox.network)
+                try:
+                    traj = self.runner.run_task(
+                        skill_dir=mounted_skill,
+                        skill_sha256=skill_sha256,
+                        task=task,
+                        workspace_dir=workspace,
+                        timeout_sec=self.bench.runtime.sandbox.timeout_sec,
+                    )
+                finally:
+                    runner_network.reset(network_token)
                 after_files = _snapshot_workspace_files(workspace)
                 diff = _compute_workspace_diff(before_files, after_files)
                 score, grader_results = self._grade_workspace(task, workspace)
@@ -298,34 +316,24 @@ class Evaluator:
             runs=runs,
             from_cache=False,
         )
-        self.archive.put_cached_receipt(receipt)
+        if cacheable:
+            self.archive.put_cached_receipt(receipt)
         return receipt
 
     def ensure_baseline(self) -> dict[str, float]:
         """Run or load No-Skill Baseline across all train tasks (Step 0)."""
-        baseline = self.archive.load_baseline()
-        train_tasks = self.bench.tasks_by_split("train")
-        updated = False
-        for task in train_tasks:
-            if task.id not in baseline:
-                receipt = self.evaluate_task(
-                    skill_dir=None,
-                    skill_sha256="NO_SKILL_BASELINE",
-                    task=task,
-                    trials=1,
-                    baseline_score=0.0,
-                )
-                baseline[task.id] = receipt.robust_score
-                updated = True
-        if updated:
-            self.archive.save_baseline(baseline)
-        return baseline
+        return {
+            task.id: self.evaluate_task(
+                skill_dir=None, skill_sha256="NO_SKILL_BASELINE", task=task, trials=1,
+            ).robust_score
+            for task in self.bench.tasks_by_split("train")
+        }
 
-    def evaluate_trigger(self, snapshot: SkillSnapshot) -> float:
-        """L2 lightweight routing check against trigger.cases + companion_skills."""
-        cases = [c for c in self.bench.trigger.cases if c.split == "train"]
+    def evaluate_trigger(self, snapshot: SkillSnapshot, split: Literal["train", "holdout"] = "train") -> float | None:
+        """Return routing accuracy on the requested split, or None when unmeasured."""
+        cases = [c for c in self.bench.trigger.cases if c.split == split]
         if not cases:
-            return 1.0
+            return None
 
         # Deterministic keyword overlap routing baseline (replaced by LLM router in Phase 2)
         target_tokens = set(re.findall(r"[a-zA-Z0-9\u4e00-\u9fff]+", snapshot.description.lower()))
@@ -409,7 +417,7 @@ class Evaluator:
 
         mean_task_score = (weighted_sum / total_weight) if total_weight else 0.0
         mean_lift = (lift_sum / len(receipts)) if receipts else 0.0
-        trigger_score = self.evaluate_trigger(snapshot)
+        trigger_score = self.evaluate_trigger(snapshot, "holdout" if split == "holdout" else "train")
 
         # Composite Fitness with length & token penalties
         w = self.bench.fitness.weights
@@ -421,9 +429,11 @@ class Evaluator:
         token_pen = (total_tokens / 10000.0) * p.token_penalty_per_10k
         # Tiny tie-breaker encouraging leaner SKILL.md even below the hard line cap
         conciseness_pen = snapshot.stats.skill_md_lines * 0.0001
+        # With no routing cases, assign the routing weight to measured task performance.
+        routing_component = mean_task_score if trigger_score is None else trigger_score
         fitness = (
             w.task_score * mean_task_score
-            + w.trigger_score * trigger_score
+            + w.trigger_score * routing_component
             - length_pen
             - token_pen
             - conciseness_pen

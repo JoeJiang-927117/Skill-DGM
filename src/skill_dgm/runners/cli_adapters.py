@@ -19,6 +19,7 @@ from skill_dgm.models import (
     TrajectoryStep,
 )
 from skill_dgm.runners.base import AgentRunner
+from skill_dgm.sandbox import SandboxError, run_isolated, runner_network
 
 
 def parse_claude_stream_json(
@@ -135,17 +136,17 @@ class ClaudeCodeRunner(AgentRunner):
         workspace_dir: Path,
         timeout_sec: int = 120,
     ) -> Trajectory:
+        image = os.environ.get("SKILL_DGM_CLAUDE_IMAGE")
+        if runner_network.get() != "allow" or not image:
+            raise SandboxError(
+                "Claude Code needs network: allow and a local SKILL_DGM_CLAUDE_IMAGE "
+                "containing the authenticated CLI. For offline tool execution with a "
+                "networked model controller, use the openai runner."
+            )
         t0 = time.perf_counter()
         prompt = task.prompt
-        if skill_dir is not None and (skill_dir / "SKILL.md").is_file():
-            prompt = (
-                f"First read and strictly follow the Skill located at `{skill_dir / 'SKILL.md'}` "
-                f"(helper scripts are under `{skill_dir / 'scripts'}`).\n\nTask:\n{task.prompt}"
-            )
-
-        env = os.environ.copy()
         if skill_dir is not None:
-            env["SKILL_DIR"] = str(skill_dir)
+            prompt = f"Follow /skill/SKILL.md and its helpers under /skill/scripts.\n\nTask:\n{task.prompt}"
 
         cmd = [
             self.cli_bin,
@@ -159,13 +160,9 @@ class ClaudeCodeRunner(AgentRunner):
             "--dangerously-skip-permissions",
         ]
         try:
-            proc = subprocess.run(
-                cmd,
-                cwd=workspace_dir,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
+            proc = run_isolated(
+                cmd, workspace=workspace_dir, skill=skill_dir, timeout=timeout_sec,
+                image=image, network=runner_network.get(), forward_env=("ANTHROPIC_API_KEY",),
             )
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             traj = parse_claude_stream_json(

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from skill_dgm.sandbox import run_isolated
 from skill_dgm.models import EcosystemConfig
 from skill_dgm.skill.package import copy_skill_clean, estimate_tokens, iter_skill_files, parse_skill_md
 
@@ -98,12 +97,11 @@ def run_script_self_tests(skill_dir: Path, timeout_sec: int = 30) -> tuple[bool,
     with tempfile.TemporaryDirectory(prefix="skill_dgm_l1_") as tmp:
         tmp_skill = Path(tmp) / "skill"
         copy_skill_clean(skill_dir, tmp_skill)
-        proc = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests", "-v"],
-            cwd=tmp_skill,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
+        workspace = Path(tmp) / "work"
+        workspace.mkdir()
+        proc = run_isolated(
+            ["python", "-m", "unittest", "discover", "-s", "scripts/tests", "-v"],
+            workspace=workspace, skill=tmp_skill, cwd="/skill", timeout=timeout_sec,
         )
         output = (proc.stdout + "\n" + proc.stderr).strip()
         return proc.returncode == 0, output

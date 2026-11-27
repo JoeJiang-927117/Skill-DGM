@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -17,6 +15,7 @@ from skill_dgm.models import (
     Trajectory,
     TrajectoryStep,
 )
+from skill_dgm.sandbox import run_isolated, runner_network
 
 
 class AgentRunner(ABC):
@@ -108,7 +107,7 @@ class MockRunner(AgentRunner):
             and config_v1.is_file()
         ):
             seq += 1
-            cmd = [sys.executable, str(json_script), str(config_v1), str(config_v2)]
+            cmd = ["python", "/skill/scripts/migrate_config.py", config_v1.name, config_v2.name]
             steps.append(
                 TrajectoryStep(
                     seq=seq,
@@ -118,11 +117,8 @@ class MockRunner(AgentRunner):
                     args={"command": "python scripts/migrate_config.py config_v1.json config_v2.json"},
                 )
             )
-            proc = subprocess.run(
-                cmd,
-                cwd=workspace_dir,
-                capture_output=True,
-                text=True,
+            proc = run_isolated(
+                cmd, workspace=workspace_dir, skill=skill_dir, network=runner_network.get(),
                 timeout=timeout_sec,
             )
             usage.scripts_executed.append(
@@ -151,7 +147,7 @@ class MockRunner(AgentRunner):
             and raw_csv.is_file()
         ):
             seq += 1
-            cmd = [sys.executable, str(csv_script), str(raw_csv), str(clean_csv)]
+            cmd = ["python", "/skill/scripts/normalize_csv.py", raw_csv.name, clean_csv.name]
             steps.append(
                 TrajectoryStep(
                     seq=seq,
@@ -161,11 +157,8 @@ class MockRunner(AgentRunner):
                     args={"command": f"python scripts/normalize_csv.py raw.csv clean.csv"},
                 )
             )
-            proc = subprocess.run(
-                cmd,
-                cwd=workspace_dir,
-                capture_output=True,
-                text=True,
+            proc = run_isolated(
+                cmd, workspace=workspace_dir, skill=skill_dir, network=runner_network.get(),
                 timeout=timeout_sec,
             )
             usage.scripts_executed.append(

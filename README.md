@@ -63,7 +63,7 @@ Meanwhile, modern coding agents (Claude Code, Codex, Cursor, Antigravity, OpenCl
 - **Empirical Anti-Bloat (`ABLATE`)**: Every champion Skill undergoes **leave-one-out section ablation** — any "hitchhiking" prose whose removal preserves task accuracy is permanently pruned.
 - **Anti-Noise & Anti-Gaming**: Measures **Skill Lift over a No-Skill Baseline**, enforces `must_pass` regression gates, penalizes multi-trial variance, and keeps `holdout` tasks strictly invisible to the evolver.
 - **Zero-Pollution Standard Export**: All archives, lineage trees, caches, and negative-memory ledgers live externally in `.skill-dgm/`. Export any evolved snapshot as a 100% clean, portable `SKILL.md` directory.
-- **Homoiconic Meta-Evolution (True DGM)**: The evolver itself is modeled as a standard Meta-Skill (`skill-evolver/SKILL.md`), evaluated by `roi_gain_per_dollar` using the exact same 4 immutable primitives.
+- **Homoiconic Meta-Evolution (True DGM)**: Phase 3 plans to model the evolver itself as a standard Meta-Skill (`skill-evolver/SKILL.md`), evaluated by `roi_gain_per_dollar` using the exact same 4 immutable primitives.
 
 ---
 
@@ -93,7 +93,7 @@ Exported clean standard Skill 'csv-cleaner' (fbe0b969, fitness=0.9964) -> ./dist
 | **Negative Memory (Avoids Dead Ends)** | No | Limited | Archive only | **Yes (`MutationEvent` causal ledger)** |
 | **Cost Control** | N/A | Full eval per step | Heavy benchmark runs | **6-Stage Funnel + Content-Addressed Cache** |
 | **Cross-Agent Portability** | High | Framework-bound | Single harness | **100% Zero-Pollution Standard Skill Export** |
-| **Self-Referential Meta-Evolution** | No | No | Yes | **Homoiconic Meta-Skill (`roi_gain_per_dollar`)** |
+| **Self-Referential Meta-Evolution** | No | No | Yes | Planned for Phase 3 |
 
 ---
 
@@ -144,10 +144,13 @@ For full JSON/YAML schemas (`bench.yaml`, `Trajectory`, `EvalReceipt`, `Mutation
 
 ## 🚀 30-Second Quick Start
 
+Skill scripts and script self-tests require a local Linux Docker daemon with access to the task directories.
+
 ```bash
 git clone https://github.com/JoeJiang-927117/Skill-DGM.git
 cd Skill-DGM
 pip install -e .
+docker pull python:3.12-slim
 
 # 1. Run L0 static lint & L1 script self-tests on any standard Skill
 skill-dgm lint ./examples/csv-cleaner-skill
@@ -183,9 +186,10 @@ skill-dgm evolve ./examples/csv-cleaner-skill \
   --generations 10 \
   --budget 2.0
 
-# Or run via headless Claude Code CLI
+# Claude Code requires a local SKILL_DGM_CLAUDE_IMAGE with the CLI,
+# ANTHROPIC_API_KEY and a bench configured with network: allow.
 skill-dgm evolve ./examples/csv-cleaner-skill \
-  --bench ./examples/csv-cleaner-bench/bench.yaml \
+  --bench ./path/to/network-enabled-bench.yaml \
   --runner claude-code \
   --mutator llm
 ```

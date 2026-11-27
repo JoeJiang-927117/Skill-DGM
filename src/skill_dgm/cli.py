@@ -6,6 +6,9 @@ import argparse
 import sys
 from pathlib import Path
 
+from pydantic import ValidationError
+
+from skill_dgm.sandbox import SandboxError
 from skill_dgm.archive.store import ArchiveStore
 from skill_dgm.eval.evaluator import Evaluator
 from skill_dgm.evolver.engine import EvolutionEngine, HeuristicDemoMutator, Mutator
@@ -75,10 +78,11 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     snap = load_skill_snapshot(skill_dir)
     summary = evaluator.evaluate_skill(skill_dir=skill_dir, snapshot=snap, split=args.split)
 
+    trigger = "N/A" if summary.trigger_score is None else f"{summary.trigger_score:.4f}"
     print(f"Skill: {snap.name} ({snap.sha256[:8]}) | split={summary.split} | runner={runner.adapter_name}")
     print(
         f"Fitness={summary.fitness:.4f} | Task={summary.mean_task_score:.4f} | "
-        f"Lift={summary.mean_lift:+.4f} | Trigger={summary.trigger_score:.4f} | "
+        f"Lift={summary.mean_lift:+.4f} | Trigger={trigger} | "
         f"MustPass={'OK' if summary.must_pass_ok else 'FAIL'}"
     )
     for tid, sc in summary.per_task_scores.items():
@@ -198,7 +202,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (SandboxError, ValidationError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

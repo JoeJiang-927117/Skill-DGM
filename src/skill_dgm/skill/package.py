@@ -46,6 +46,8 @@ def iter_skill_files(skill_dir: Path) -> list[Path]:
     ignored_dirs = {"__pycache__", ".git", ".pytest_cache", ".skill-dgm"}
     files: list[Path] = []
     for path in skill_dir.rglob("*"):
+        if path.is_symlink():
+            raise ValueError(f"Symbolic links are unsupported in Skills: {path.relative_to(skill_dir)}")
         if not path.is_file():
             continue
         rel = path.relative_to(skill_dir)

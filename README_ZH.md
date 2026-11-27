@@ -63,7 +63,7 @@ Sakana AI 提出的 **Darwin Gödel Machine（达尔文哥德尔机，DGM）** �
 - **科学防膨胀（`ABLATE` 实证消融）**：每产出阶段性冠军 Skill，自动按段落做**留一法消融评测**——删掉后分数不降的“搭便车废话”直接永久切除。
 - **抗噪声与防作弊**：引入 **No-Skill Baseline 净增益（Lift）**、`must_pass` 回归门禁、多 Trial 方差惩罚，以及对进化引擎完全不可见的 `holdout` 泛化集。
 - **资产零污染导出**：所有归档树、缓存、轨迹和反面记忆全部隔离在外部 `.skill-dgm/`，任意节点导出即 100% 合规的标准 Skill 目录。
-- **同构自指元进化（真正的 DGM）**：进化器本身也被建模为标准 Meta-Skill（`skill-evolver/SKILL.md`），用 `roi_gain_per_dollar`（每美元净提分）在同一套四原语内核上递归进化。
+- **同构自指元进化（真正的 DGM）**：Phase 3 计划将进化器建模为标准 Meta-Skill（`skill-evolver/SKILL.md`），用 `roi_gain_per_dollar`（每美元净提分）在同一套四原语内核上递归进化。
 
 ---
 
@@ -93,7 +93,7 @@ Exported clean standard Skill 'csv-cleaner' (fbe0b969, fitness=0.9964) -> ./dist
 | **反面记忆（不反复踩坑）** | 无 | 有限 | 仅保留归档 | **支持（`MutationEvent` 因果账本）** |
 | **评测成本控制** | — | 每步全量评测 | 高昂基准重跑 | **6 级低成本漏斗 + 内容寻址缓存** |
 | **跨 Agent 可移植性** | 高 | 绑定框架 | 单一底座 | **100% 零污染标准 Skill 导出** |
-| **自指元进化（Gödel 层）** | 无 | 无 | 支持 | **同构 Meta-Skill（`roi_gain_per_dollar`）** |
+| **自指元进化（Gödel 层）** | 无 | 无 | 支持 | Phase 3 规划中 |
 
 ---
 
@@ -125,10 +125,13 @@ Exported clean standard Skill 'csv-cleaner' (fbe0b969, fitness=0.9964) -> ./dist
 
 ## 🚀 30 秒快速体验
 
+运行 Skill 脚本和脚本自测需要本地 Linux Docker 守护进程，并能挂载任务目录。
+
 ```bash
 git clone https://github.com/JoeJiang-927117/Skill-DGM.git
 cd Skill-DGM
 pip install -e .
+docker pull python:3.12-slim
 
 # 1. 对任意标准 Skill 跑 L0 静态生态检查 + L1 脚本单测
 skill-dgm lint ./examples/csv-cleaner-skill
@@ -164,9 +167,10 @@ skill-dgm evolve ./examples/csv-cleaner-skill \
   --generations 10 \
   --budget 2.0
 
-# 或直接调用无头 Claude Code CLI
+# Claude Code 需在本地 SKILL_DGM_CLAUDE_IMAGE 镜像中安装 CLI，
+# 设置 ANTHROPIC_API_KEY，并在所用 bench 中显式配置 network: allow。
 skill-dgm evolve ./examples/csv-cleaner-skill \
-  --bench ./examples/csv-cleaner-bench/bench.yaml \
+  --bench ./path/to/network-enabled-bench.yaml \
   --runner claude-code \
   --mutator llm
 ```

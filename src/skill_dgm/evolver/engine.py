@@ -557,7 +557,7 @@ class EvolutionEngine:
             negative_lessons = self.archive.get_negative_lessons(parent_node.snapshot.sha256)
 
             # If selected parent already aces all train tasks & trigger checks, run ABLATE directly
-            if not digests and parent_summary.trigger_score >= 0.999:
+            if not digests and (parent_summary.trigger_score is None or parent_summary.trigger_score >= 0.999):
                 pruned = self.run_ablation(parent_node, generation=gen)
                 if pruned is not None:
                     continue

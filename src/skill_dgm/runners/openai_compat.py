@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +25,7 @@ from skill_dgm.models import (
     TrajectoryStep,
 )
 from skill_dgm.runners.base import AgentRunner
+from skill_dgm.sandbox import SandboxError, run_isolated, runner_network
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -218,10 +218,7 @@ class OpenAICompatibleRunner(AgentRunner):
 
             if name == "run_bash":
                 cmd = str(args["command"])
-                env = os.environ.copy()
                 if skill_dir is not None:
-                    env["SKILL_DIR"] = str(skill_dir)
-                    cmd = cmd.replace("$SKILL_DIR", f'"{skill_dir}"')
                     # Detect script executions inside $SKILL_DIR/scripts/
                     for script_p in (
                         skill_dir.rglob("*") if (skill_dir / "scripts").is_dir() else []
@@ -237,13 +234,9 @@ class OpenAICompatibleRunner(AgentRunner):
                                     script_counts[rel_s] = inv
                                 inv.count += 1
 
-                proc = subprocess.run(
-                    cmd,
-                    shell=True,
-                    cwd=workspace_dir,
-                    env=env,
-                    capture_output=True,
-                    text=True,
+                proc = run_isolated(
+                    ["sh", "-c", cmd], workspace=workspace_dir, skill=skill_dir,
+                    network=runner_network.get(),
                     timeout=min(timeout_sec, 60),
                 )
                 if skill_dir is not None:
@@ -254,6 +247,8 @@ class OpenAICompatibleRunner(AgentRunner):
                 return combined[:4000] or f"(exit {proc.returncode})", proc.returncode != 0, proc.returncode
 
             return f"Error: unknown tool '{name}'", True, 1
+        except SandboxError:
+            raise
         except Exception as exc:
             return f"Tool error: {exc}", True, 1
 
