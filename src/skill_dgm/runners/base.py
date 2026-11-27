@@ -96,15 +96,62 @@ class MockRunner(AgentRunner):
             )
 
         # Prefer executing deterministic skill script if referenced & present
-        script_path = (skill_dir / "scripts" / "normalize_csv.py") if skill_dir else None
+        csv_script = (skill_dir / "scripts" / "normalize_csv.py") if skill_dir else None
+        json_script = (skill_dir / "scripts" / "migrate_config.py") if skill_dir else None
+        config_v1 = workspace_dir / "config_v1.json"
+        config_v2 = workspace_dir / "config_v2.json"
+
         if (
-            script_path is not None
-            and script_path.is_file()
+            json_script is not None
+            and json_script.is_file()
+            and "migrate_config.py" in skill_text
+            and config_v1.is_file()
+        ):
+            seq += 1
+            cmd = [sys.executable, str(json_script), str(config_v1), str(config_v2)]
+            steps.append(
+                TrajectoryStep(
+                    seq=seq,
+                    kind="tool_call",
+                    tool_category="bash",
+                    raw_tool_name="bash",
+                    args={"command": "python scripts/migrate_config.py config_v1.json config_v2.json"},
+                )
+            )
+            proc = subprocess.run(
+                cmd,
+                cwd=workspace_dir,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+            usage.scripts_executed.append(
+                ScriptInvocation(path="scripts/migrate_config.py", exit_code=proc.returncode, count=1)
+            )
+            seq += 1
+            steps.append(
+                TrajectoryStep(
+                    seq=seq,
+                    kind="tool_result",
+                    call_seq=seq - 1,
+                    is_error=proc.returncode != 0,
+                    exit_code=proc.returncode,
+                    output_preview=(proc.stdout + proc.stderr).strip()[:400],
+                )
+            )
+            final_msg = (
+                "Executed scripts/migrate_config.py successfully."
+                if proc.returncode == 0
+                else f"Script failed with exit code {proc.returncode}: {proc.stderr.strip()}"
+            )
+        elif (
+            csv_script is not None
+            and csv_script.is_file()
             and "normalize_csv.py" in skill_text
             and raw_csv.is_file()
         ):
             seq += 1
-            cmd = [sys.executable, str(script_path), str(raw_csv), str(clean_csv)]
+            cmd = [sys.executable, str(csv_script), str(raw_csv), str(clean_csv)]
             steps.append(
                 TrajectoryStep(
                     seq=seq,

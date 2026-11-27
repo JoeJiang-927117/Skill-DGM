@@ -75,6 +75,15 @@ skill-dgm export --state-dir .skill-dgm --best -o ./dist/csv-cleaner-skill
 - [ ] **Phase 2 (Ecosystem & External Runners)**: L1/L2 CLI adapters (`claude-code`, `codex`), sandbox side-channel `skill_usage` tracking, adaptive multi-trial variance control, dynamic seed `generators`, and `imported_trace` cold-start converter.
 - [ ] **Phase 3 (Homoiconic DGM & Co-Evolution)**: Self-referential `skill-evolver` Meta-Skill evolution driven by `roi_gain_per_dollar`, plus saturation-triggered adversarial task co-evolution.
 
+## Examples
+
+- `examples/csv-cleaner-skill` + `examples/csv-cleaner-bench`: Demonstrates `file_assert` graders, `SCRIPTIFY` script synthesis, L1 self-tests, and `ABLATE` section pruning.
+- `examples/json-migrator-skill` + `examples/json-migrator-bench`: Demonstrates `workspace.fixture_dir` sandboxes and continuous-score structured JSON `command` graders.
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for local setup, test commands, and extension guidelines.
+
 ## License
 
 Apache-2.0

@@ -1,0 +1,70 @@
+version: "3"
+name: "json-migrator-bench"
+
+runtime:
+  sandbox:
+    network: "none"
+    readonly_skill_dir: true
+    timeout_sec: 60
+
+ecosystem:
+  max_skill_lines: 300
+  max_description_tokens: 80
+  companion_skills:
+    - name: "csv-cleaner"
+      difficulty: "easy"
+      description: "Clean CSV files and normalize dates."
+
+evaluation:
+  run_no_skill_baseline: true
+  trials:
+    smoke: 1
+    train: 1
+    holdout: 1
+  variance_penalty: 0.5
+  smoke_tags: ["smoke"]
+
+funnel:
+  run_script_self_tests: true
+  ablate_every_n_champions: 2
+
+trigger:
+  cases:
+    - id: "trig-json-v1"
+      split: "train"
+      prompt: "Migrate legacy v1 JSON configuration file to v2 schema format"
+      expected: "trigger"
+    - id: "trig-csv-neg"
+      split: "train"
+      prompt: "Clean CSV files and normalize dates"
+      expected: "ignore"
+
+tasks:
+  - id: "migrate-payments-config"
+    split: "train"
+    provenance: "human"
+    must_pass: true
+    weight: 2.0
+    tags: ["smoke", "schema"]
+    prompt: "Migrate config_v1.json into validated config_v2.json."
+    workspace:
+      fixture_dir: "./fixtures/case1"
+    graders:
+      - type: "command"
+        weight: 1.0
+        run: "python \"$BENCH_DIR/check_v2.py\" config_v2.json"
+
+  - id: "holdout-auth-config"
+    split: "holdout"
+    provenance: "human"
+    must_pass: false
+    weight: 1.0
+    tags: ["holdout"]
+    prompt: "Migrate config_v1.json into validated config_v2.json."
+    workspace:
+      files:
+        "config_v1.json": "{\"service\": \"auth\", \"host\": \"127.0.0.1\", \"port\": \"9090\", \"debug\": \"true\", \"tags\": [\"sec\", \"sec\"]}"
+    graders:
+      - type: "command"
+        weight: 1.0
+        run: "python \"$BENCH_DIR/check_v2.py\" config_v2.json"
