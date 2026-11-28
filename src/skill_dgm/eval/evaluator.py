@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from skill_dgm.archive.store import ArchiveStore
+from skill_dgm.costs import check_budget, record_cost
 from skill_dgm.models import (
     BenchConfig,
     EvalReceipt,
@@ -192,14 +193,16 @@ class Evaluator:
         weighted = sum(r.score * r.weight for r in results) / total_weight
         return round(weighted, 4), results
 
-    def _receipt_inputs(self, task: TaskSpec) -> tuple[str, bool]:
+    def _receipt_inputs(self, task: TaskSpec, *, for_archive: bool = False) -> tuple[str, bool]:
         inputs = {
-            "protocol": "docker-v1",
+            "protocol": "docker-v2",
             "task": task.content_hash(),
             "runtime": self.bench.runtime.model_dump(mode="json"),
             "variance_penalty": self.bench.evaluation.variance_penalty,
             "endpoint": getattr(self.runner, "base_url", None),
             "max_turns": getattr(self.runner, "max_turns", None),
+            "input_price": getattr(self.runner, "input_cost_per_1m", None),
+            "output_price": getattr(self.runner, "output_cost_per_1m", None),
             "image": os.environ.get("SKILL_DGM_SANDBOX_IMAGE", IMAGE),
             "claude_image": os.environ.get("SKILL_DGM_CLAUDE_IMAGE"),
         }
@@ -210,13 +213,50 @@ class Evaluator:
             directories.append(self.bench_dir / task.workspace.fixture_dir)
 
         digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
+        state = self.archive.state_dir.resolve()
         for directory in directories:
-            if self.archive.state_dir.resolve().is_relative_to(directory.resolve()):
-                # Each cache write would itself change the grader's inputs.
+            directory = directory.resolve()
+            if state.is_relative_to(directory) and not for_archive:
                 return digest.hexdigest(), False
-            for relative, content_digest in sorted(_snapshot_workspace_files(directory).items()):
+            files = self._benchmark_files(directory)
+            for relative, content_digest in sorted(files.items()):
                 digest.update(os.fsencode(relative) + b"\0" + content_digest)
         return digest.hexdigest(), True
+
+    def _benchmark_files(self, directory: Path) -> dict[str, bytes]:
+        state = self.archive.state_dir.resolve()
+        if not state.is_relative_to(directory):
+            return _snapshot_workspace_files(directory)
+
+        # The benchmark may live beside its state directory. Engine output must
+        # not invalidate the experiment on resume.
+        generated = {"snapshots", "cache", "failures", "archive.json", "mutations.jsonl",
+                     "costs.jsonl", "baseline.json", "experiment.json"}
+        files = {}
+        for parent, dirs, names in os.walk(directory):
+            root = Path(parent)
+            if root == state:
+                dirs[:] = [name for name in dirs if name not in generated]
+                names = [name for name in names if name not in generated]
+            for name in dirs:
+                if (root / name).is_symlink():
+                    raise ValueError(f"Unsupported benchmark input: {root / name}")
+            for name in names:
+                path = root / name
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(f"Unsupported benchmark input: {path}")
+                with path.open("rb") as stream:
+                    files[path.relative_to(directory).as_posix()] = hashlib.file_digest(stream, "sha256").digest()
+        return files
+
+    def experiment_fingerprint(self) -> str:
+        inputs = {
+            "bench": self.bench.model_dump(mode="json"),
+            "runner": self.runner.adapter_name,
+            "model": self.runner.model_name,
+            "tasks": [self._receipt_inputs(task, for_archive=True)[0] for task in self.bench.tasks],
+        }
+        return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
     def evaluate_task(
         self,
@@ -225,7 +265,7 @@ class Evaluator:
         skill_sha256: str,
         task: TaskSpec,
         trials: int,
-        baseline_score: float = 0.0,
+        baseline_score: float | None = None,
         seed: int = 0,
     ) -> EvalReceipt:
         if any(g.type == "llm_judge" for g in task.graders):
@@ -241,7 +281,7 @@ class Evaluator:
         )
         cached = self.archive.get_cached_receipt(eval_key) if cacheable else None
         if cached is not None:
-            lift = round(cached.robust_score - baseline_score, 4)
+            lift = None if baseline_score is None else round(cached.robust_score - baseline_score, 4)
             return cached.model_copy(
                 update={"baseline_score": baseline_score, "lift_vs_baseline": lift}
             )
@@ -267,6 +307,7 @@ class Evaluator:
 
                 network_token = runner_network.set(self.bench.runtime.sandbox.network)
                 try:
+                    check_budget()
                     traj = self.runner.run_task(
                         skill_dir=mounted_skill,
                         skill_sha256=skill_sha256,
@@ -276,13 +317,16 @@ class Evaluator:
                     )
                 finally:
                     runner_network.reset(network_token)
+                if not self.runner.reports_request_cost:
+                    record_cost("runner", traj.metrics.cost_usd)
                 after_files = _snapshot_workspace_files(workspace)
                 diff = _compute_workspace_diff(before_files, after_files)
-                score, grader_results = self._grade_workspace(task, workspace)
-
+                artifact_score, grader_results = self._grade_workspace(task, workspace)
+                score = artifact_score if traj.status == "completed" else 0.0
                 traj = traj.model_copy(
                     update={
                         "workspace_diff": diff,
+                        "artifact_score": artifact_score,
                         "score": score,
                         "passed": score >= 0.999,
                         "grader_results": grader_results,
@@ -308,24 +352,36 @@ class Evaluator:
             mean_score=round(mean_score, 4),
             std_score=round(std_score, 4),
             robust_score=round(robust_score, 4),
-            baseline_score=round(baseline_score, 4),
-            lift_vs_baseline=round(robust_score - baseline_score, 4),
+            baseline_score=baseline_score,
+            lift_vs_baseline=None if baseline_score is None else round(robust_score - baseline_score, 4),
             is_flaky=is_flaky,
             total_cost_usd=round(total_cost, 6),
             total_tokens=total_tokens,
             runs=runs,
             from_cache=False,
         )
-        if cacheable:
+        if any(run.status != "completed" for run in runs):
+            self.archive.save_failed_receipt(receipt)
+        elif cacheable:
             self.archive.put_cached_receipt(receipt)
         return receipt
 
+    @staticmethod
+    def _require_completed(receipt: EvalReceipt) -> None:
+        for run in receipt.runs:
+            if run.status != "completed":
+                raise ValueError(f"Task {receipt.task_id}: {run.status}. See failures/ in the state directory.")
+
+    def _baseline_receipt(self, task: TaskSpec, trials: int) -> EvalReceipt:
+        receipt = self.evaluate_task(
+            skill_dir=None, skill_sha256="NO_SKILL_BASELINE", task=task, trials=trials,
+        )
+        self._require_completed(receipt)
+        return receipt
+
     def ensure_baseline(self) -> dict[str, float]:
-        """Run or load No-Skill Baseline across all train tasks (Step 0)."""
         return {
-            task.id: self.evaluate_task(
-                skill_dir=None, skill_sha256="NO_SKILL_BASELINE", task=task, trials=1,
-            ).robust_score
+            task.id: self._baseline_receipt(task, 1).robust_score
             for task in self.bench.tasks_by_split("train")
         }
 
@@ -362,12 +418,6 @@ class Evaluator:
         split: Literal["smoke", "train", "holdout"] = "train",
         extra_task_ids: list[str] | None = None,
     ) -> EvalSummary:
-        baseline = (
-            self.ensure_baseline()
-            if self.bench.evaluation.run_no_skill_baseline and split != "holdout"
-            else {}
-        )
-
         if split == "smoke":
             smoke_tags = set(self.bench.evaluation.smoke_tags)
             extra = set(extra_task_ids or [])
@@ -397,7 +447,12 @@ class Evaluator:
         total_tokens = 0
 
         for task in tasks:
-            base = baseline.get(task.id, 0.0)
+            base = None
+            if self.bench.evaluation.run_no_skill_baseline:
+                control = self._baseline_receipt(task, trials)
+                base = control.robust_score
+                if not control.from_cache:
+                    total_cost += control.total_cost_usd
             receipt = self.evaluate_task(
                 skill_dir=skill_dir,
                 skill_sha256=snapshot.sha256,
@@ -405,18 +460,21 @@ class Evaluator:
                 trials=trials,
                 baseline_score=base,
             )
+            self._require_completed(receipt)
             receipts.append(receipt)
             per_task_scores[task.id] = receipt.robust_score
             weighted_sum += receipt.robust_score * task.weight
             total_weight += task.weight
-            lift_sum += receipt.lift_vs_baseline
-            total_cost += receipt.total_cost_usd
+            if receipt.lift_vs_baseline is not None:
+                lift_sum += receipt.lift_vs_baseline
+            if not receipt.from_cache:
+                total_cost += receipt.total_cost_usd
             total_tokens += receipt.total_tokens
             if task.must_pass and receipt.robust_score < 0.999:
                 failed_must_pass.append(task.id)
 
         mean_task_score = (weighted_sum / total_weight) if total_weight else 0.0
-        mean_lift = (lift_sum / len(receipts)) if receipts else 0.0
+        mean_lift = round(lift_sum / len(receipts), 4) if receipts and self.bench.evaluation.run_no_skill_baseline else None
         trigger_score = self.evaluate_trigger(snapshot, "holdout" if split == "holdout" else "train")
 
         # Composite Fitness with length & token penalties
@@ -444,7 +502,7 @@ class Evaluator:
             split=split,
             fitness=round(fitness, 4),
             mean_task_score=round(mean_task_score, 4),
-            mean_lift=round(mean_lift, 4),
+            mean_lift=mean_lift,
             trigger_score=trigger_score,
             must_pass_ok=len(failed_must_pass) == 0,
             failed_must_pass=failed_must_pass,

@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from skill_dgm.costs import check_budget, record_cost
 from skill_dgm.models import (
     ObservabilityLevel,
     RunMetrics,
@@ -136,6 +137,7 @@ def _resolve_jailed(root_dir: Path, rel_path: str) -> Path:
 class OpenAICompatibleRunner(AgentRunner):
     """Real multi-turn tool-using coding agent backed by any OpenAI-compatible API."""
 
+    reports_request_cost = True
     adapter_name = "openai"
     observability_level = ObservabilityLevel.L3_FULL
 
@@ -300,6 +302,7 @@ class OpenAICompatibleRunner(AgentRunner):
                 status = "timeout"
                 break
             turns = turn
+            check_budget()
             try:
                 resp = post_chat_completion(
                     base_url=self.base_url,
@@ -323,8 +326,12 @@ class OpenAICompatibleRunner(AgentRunner):
                 break
 
             tok = resp.get("usage") or {}
-            in_tokens += int(tok.get("prompt_tokens", 0))
-            out_tokens += int(tok.get("completion_tokens", 0))
+            prompt_tokens = int(tok.get("prompt_tokens", 0))
+            completion_tokens = int(tok.get("completion_tokens", 0))
+            in_tokens += prompt_tokens
+            out_tokens += completion_tokens
+            record_cost("runner", (prompt_tokens * self.input_cost_per_1m
+                                   + completion_tokens * self.output_cost_per_1m) / 1_000_000)
 
             choice = (resp.get("choices") or [{}])[0]
             msg = choice.get("message") or {}

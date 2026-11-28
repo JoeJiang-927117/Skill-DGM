@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -131,3 +132,33 @@ def diff_skill_dirs(parent_dir: Path, child_dir: Path) -> tuple[list[str], int]:
     p_lines = len((parent_dir / "SKILL.md").read_text(encoding="utf-8").splitlines()) if (parent_dir / "SKILL.md").exists() else 0
     c_lines = len((child_dir / "SKILL.md").read_text(encoding="utf-8").splitlines()) if (child_dir / "SKILL.md").exists() else 0
     return changed, c_lines - p_lines
+
+
+def export_skill(src: Path, dst: Path, expected_hash: str, *, overwrite: bool = False) -> None:
+    """Publish a verified snapshot, keeping the previous destination until staging succeeds."""
+    if dst.is_symlink():
+        raise ValueError("Export destination must not be a symbolic link.")
+    src, dst = src.resolve(), dst.resolve()
+    if src.is_relative_to(dst) or dst.is_relative_to(src):
+        raise ValueError("Export source and destination overlap.")
+    if dst.exists() and (not dst.is_dir() or (not overwrite and any(dst.iterdir()))):
+        raise ValueError("Export requires an empty destination or --overwrite for a directory.")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".skill-export-", dir=dst.parent))
+    candidate, backup = staging / "new", staging / "previous"
+    try:
+        copy_skill_clean(src, candidate)
+        if compute_skill_sha256(candidate) != expected_hash or not (candidate / "SKILL.md").is_file():
+            raise ValueError("Exported snapshot failed integrity verification.")
+        if overwrite and dst.exists():
+            dst.rename(backup)
+        try:
+            candidate.rename(dst)
+        except OSError:
+            if backup.exists():
+                backup.rename(dst)
+            raise
+    finally:
+        # Keep the recovery copy if restoring it failed.
+        if not backup.exists() or not candidate.exists():
+            shutil.rmtree(staging)

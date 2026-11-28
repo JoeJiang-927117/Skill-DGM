@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 import re
 import tempfile
@@ -11,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from skill_dgm.costs import BudgetExhausted, RunBudget, active_budget, check_budget, record_cost
 from skill_dgm.archive.store import ArchiveNode, ArchiveStore
 from skill_dgm.eval.evaluator import Evaluator, distill_failures
 from skill_dgm.models import (
@@ -44,6 +46,8 @@ class MutationProposal:
 
 class Mutator(ABC):
     """Proposes a single atomic mutation directly into `candidate_dir` (copied from parent)."""
+
+    reports_request_cost = False
 
     @abstractmethod
     def propose(
@@ -222,6 +226,8 @@ class EvolutionEngine:
         self.mutator = mutator
         self.rng = random.Random(seed)
         self._champions_since_ablate = 0
+        self.last_cost_usd = 0.0
+        self.budget_exhausted = False
 
     def _record_event(
         self,
@@ -510,10 +516,20 @@ class EvolutionEngine:
 
     def initialize(self, seed_skill_dir: Path) -> ArchiveNode:
         """Register and evaluate generation 0 seed Skill."""
+        if active_budget.get() is not None:
+            return self._initialize(seed_skill_dir)
+        token = active_budget.set(RunBudget(math.inf, self.archive.state_dir / "costs.jsonl"))
+        try:
+            return self._initialize(seed_skill_dir)
+        finally:
+            active_budget.reset(token)
+
+    def _initialize(self, seed_skill_dir: Path) -> ArchiveNode:
         lint = lint_skill(seed_skill_dir, self.bench.ecosystem)
         if not lint.passed:
             raise ValueError("Seed skill failed L0 lint: " + "; ".join(lint.errors))
 
+        self.archive.bind_experiment(self.evaluator.experiment_fingerprint())
         snap = load_skill_snapshot(seed_skill_dir)
         existing = self.archive.get_node(snap.sha256)
         if existing is not None:
@@ -535,14 +551,27 @@ class EvolutionEngine:
         budget_usd: float = 5.0,
     ) -> list[MutationEvent]:
         """Execute up to `generations` evolutionary steps under `budget_usd`."""
-        self.initialize(seed_skill_dir)
+        if not math.isfinite(budget_usd) or budget_usd < 0:
+            raise ValueError("Budget must be a finite non-negative amount.")
         events: list[MutationEvent] = []
-        spent = 0.0
+        budget = RunBudget(budget_usd, self.archive.state_dir / "costs.jsonl")
+        self.budget_exhausted = False
+        token = active_budget.set(budget)
+        try:
+            self.initialize(seed_skill_dir)
+            self._run_generations(generations, events)
+        except BudgetExhausted:
+            self.budget_exhausted = True
+        finally:
+            self.last_cost_usd = budget.spent
+            active_budget.reset(token)
+        return events
+
+    def _run_generations(self, generations: int, events: list[MutationEvent]) -> None:
         train_tasks = self.bench.tasks_by_split("train")
 
         for gen in range(1, generations + 1):
-            if spent >= budget_usd:
-                break
+            check_budget()
 
             parent_node = self.archive.select_parent(rng=self.rng)
             parent_dir = self.archive.snapshot_path(parent_node.snapshot.sha256)
@@ -565,6 +594,7 @@ class EvolutionEngine:
             with tempfile.TemporaryDirectory(prefix="skill_dgm_mut_") as tmp:
                 cand_dir = Path(tmp) / "candidate"
                 copy_skill_clean(parent_dir, cand_dir)
+                check_budget()
                 proposal = self.mutator.propose(
                     parent_dir=parent_dir,
                     candidate_dir=cand_dir,
@@ -574,13 +604,15 @@ class EvolutionEngine:
                 )
                 if proposal is None:
                     # Nothing left to mutate via heuristic; try empirical ABLATE on best node
-                    best = self.archive.best_node()
+                    best = self.archive.best_node() or parent_node
                     if best is not None:
                         pruned = self.run_ablation(best, generation=gen)
                         if pruned is not None:
                             continue
                     break
 
+                if not self.mutator.reports_request_cost:
+                    record_cost("mutator", proposal.mutation_cost_usd)
                 new_node, event = self._evaluate_candidate_through_funnel(
                     parent_node=parent_node,
                     parent_dir=parent_dir,
@@ -589,7 +621,6 @@ class EvolutionEngine:
                     generation=gen,
                 )
                 events.append(event)
-                spent += event.cost_usd
 
                 if new_node is not None:
                     self._champions_since_ablate += 1
@@ -599,5 +630,3 @@ class EvolutionEngine:
                     ):
                         self._champions_since_ablate = 0
                         self.run_ablation(new_node, generation=gen)
-
-        return events

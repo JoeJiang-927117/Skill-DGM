@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Literal
 
+from skill_dgm.costs import check_budget, record_cost
 from skill_dgm.evolver.engine import MutationProposal, Mutator
 from skill_dgm.models import (
     FailureDigest,
@@ -66,6 +67,8 @@ def _safe_target_path(candidate_dir: Path, rel_path: str) -> Path:
 
 class LLMMutator(Mutator):
     """Generates structured atomic Skill mutations using any OpenAI-compatible model."""
+
+    reports_request_cost = True
 
     def __init__(
         self,
@@ -139,6 +142,7 @@ class LLMMutator(Mutator):
         user_prompt = self._build_user_prompt(
             parent_dir, parent_snapshot, digests, negative_lessons
         )
+        check_budget()
         resp = post_chat_completion(
             base_url=self.base_url,
             api_key=self.api_key,
@@ -162,6 +166,7 @@ class LLMMutator(Mutator):
             6,
         )
 
+        record_cost("mutator", cost)
         raw_content = str(((resp.get("choices") or [{}])[0].get("message") or {}).get("content", ""))
         plan = _extract_json_object(raw_content)
 

@@ -274,6 +274,7 @@ class Trajectory(BaseModel):
     skill_usage: SkillUsage = Field(default_factory=SkillUsage)
     steps: list[TrajectoryStep] = Field(default_factory=list)
     workspace_diff: WorkspaceDiff = Field(default_factory=WorkspaceDiff)
+    artifact_score: float | None = None
     score: float = 0.0
     passed: bool = False
     grader_results: list[GraderResult] = Field(default_factory=list)
@@ -290,8 +291,8 @@ class EvalReceipt(BaseModel):
     mean_score: float = 0.0
     std_score: float = 0.0
     robust_score: float = 0.0
-    baseline_score: float = 0.0
-    lift_vs_baseline: float = 0.0
+    baseline_score: float | None = None
+    lift_vs_baseline: float | None = None
     is_flaky: bool = False
     total_cost_usd: float = 0.0
     total_tokens: int = 0
@@ -305,7 +306,7 @@ class FailureDigest(BaseModel):
     task_id: str
     prompt: str
     robust_score: float
-    lift_vs_baseline: float
+    lift_vs_baseline: float | None
     is_flaky: bool
     skill_usage: SkillUsage
     error_steps: list[str] = Field(default_factory=list)
@@ -318,7 +319,7 @@ class EvalSummary(BaseModel):
     split: Literal["smoke", "train", "holdout"]
     fitness: float
     mean_task_score: float
-    mean_lift: float
+    mean_lift: float | None
     trigger_score: float | None = None
     must_pass_ok: bool = True
     failed_must_pass: list[str] = Field(default_factory=list)

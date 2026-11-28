@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import tempfile
+import uuid
 import random
 from pathlib import Path
 
@@ -18,7 +21,8 @@ class ArchiveNode(BaseModel):
     generation: int = 0
     fitness: float = 0.0
     mean_task_score: float = 0.0
-    mean_lift: float = 0.0
+    mean_lift: float | None = None
+    failed_must_pass: list[str] = Field(default_factory=list)
     must_pass_ok: bool = True
     per_task_scores: dict[str, float] = Field(default_factory=dict)
     children_count: int = 0
@@ -37,6 +41,27 @@ class ArchiveStore:
 
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def bind_experiment(self, fingerprint: str) -> None:
+        manifest = self.state_dir / "experiment.json"
+        if not manifest.exists():
+            if self.archive_file.exists() or self.mutations_file.exists():
+                raise ValueError("Legacy archive has no experiment identity. Use a new --state-dir to re-evaluate.")
+            with tempfile.NamedTemporaryFile(dir=self.state_dir, mode="w", delete=False) as stream:
+                json.dump({"fingerprint": fingerprint}, stream)
+            try:
+                os.link(stream.name, manifest)
+            except FileExistsError:
+                pass
+            finally:
+                Path(stream.name).unlink()
+        if json.loads(manifest.read_text())["fingerprint"] != fingerprint:
+            raise ValueError("Experiment inputs differ from this archive. Use a new --state-dir to re-evaluate.")
+
+    def save_failed_receipt(self, receipt: EvalReceipt) -> None:
+        directory = self.state_dir / "failures"
+        directory.mkdir(exist_ok=True)
+        (directory / f"{receipt.eval_key}-{uuid.uuid4().hex}.json").write_text(receipt.model_dump_json())
 
     # ---- Snapshots ---------------------------------------------------------
 
@@ -118,6 +143,7 @@ class ArchiveStore:
             fitness=summary.fitness,
             mean_task_score=summary.mean_task_score,
             mean_lift=summary.mean_lift,
+            failed_must_pass=summary.failed_must_pass,
             must_pass_ok=summary.must_pass_ok,
             per_task_scores=summary.per_task_scores,
             children_count=0,
@@ -130,9 +156,10 @@ class ArchiveStore:
         nodes = self.load_nodes()
         if not nodes:
             return None
-        eligible = [n for n in nodes if n.must_pass_ok] or nodes
+        eligible = [n for n in nodes if n.must_pass_ok]
         return max(
             eligible,
+            default=None,
             key=lambda n: (n.fitness, -n.snapshot.stats.skill_md_lines),
         )
 
@@ -239,11 +266,12 @@ class ArchiveStore:
                 tags.append("SPEC")
             if not node.must_pass_ok:
                 tags.append("REGRESSED")
+            lift = "N/A" if node.mean_lift is None else f"{node.mean_lift:+.3f}"
             tag_str = f" [{' '.join(tags)}]" if tags else ""
             lines.append(
                 f"{prefix}{branch}gen{node.generation} {sha8} "
                 f"fit={node.fitness:.3f} task={node.mean_task_score:.3f} "
-                f"lift={node.mean_lift:+.3f} lines={node.snapshot.stats.skill_md_lines} "
+                f"lift={lift} lines={node.snapshot.stats.skill_md_lines} "
                 f"scripts={node.snapshot.stats.script_count}{tag_str}"
             )
             kids = children_map.get(node.snapshot.sha256, [])

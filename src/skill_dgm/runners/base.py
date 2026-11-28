@@ -21,6 +21,7 @@ from skill_dgm.sandbox import run_isolated, runner_network
 class AgentRunner(ABC):
     """Abstract adapter interface that translates any coding agent into Trajectory v3."""
 
+    reports_request_cost = False
     adapter_name: str = "base"
     model_name: str = "unknown"
     observability_level: ObservabilityLevel = ObservabilityLevel.L3_FULL
