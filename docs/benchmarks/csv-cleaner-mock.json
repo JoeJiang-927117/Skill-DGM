@@ -1,0 +1,80 @@
+{
+  "code_commit": "6489671eb4af9343ecd992071fc3e3a84838fed4",
+  "run_date": "2026-11-28",
+  "runner": "mock",
+  "mutator": "heuristic",
+  "generations_requested": 4,
+  "benchmark": "examples/csv-cleaner-bench/bench.yaml",
+  "python": "3.12.14",
+  "docker_engine": "29.9.2",
+  "sandbox_image": "python@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b",
+  "tasks": {
+    "train": [
+      "core-utf8-preserve",
+      "normalize-dates-and-nulls"
+    ],
+    "holdout": [
+      "holdout-mixed-csv"
+    ]
+  },
+  "snapshots": [
+    {
+      "sha256": "c185f6a206366d3d7d861b62ed513f64757d953dc3a50f2bd926292f622e74b5",
+      "parent_shas": [],
+      "generation": 0,
+      "fitness": 0.5104,
+      "training_task_score": 0.4286,
+      "skill_md_lines": 15,
+      "must_pass_ok": true
+    },
+    {
+      "sha256": "eeb7f6038afd8cadf362fa68099c089a0144a80e8054fb1529f8381b03540425",
+      "parent_shas": [
+        "c185f6a206366d3d7d861b62ed513f64757d953dc3a50f2bd926292f622e74b5"
+      ],
+      "generation": 1,
+      "fitness": 0.9957,
+      "training_task_score": 1.0,
+      "skill_md_lines": 18,
+      "must_pass_ok": true
+    },
+    {
+      "sha256": "fbe0b969dc4b4aea3aec5a0fc0f3920e47a00c8fc06ada3e419d2935f3c9adf6",
+      "parent_shas": [
+        "eeb7f6038afd8cadf362fa68099c089a0144a80e8054fb1529f8381b03540425"
+      ],
+      "generation": 2,
+      "fitness": 0.9964,
+      "training_task_score": 1.0,
+      "skill_md_lines": 13,
+      "must_pass_ok": true
+    },
+    {
+      "sha256": "682f8f573163f091127a7a97c1addf351dffaaa6143c19ef35a54587586ddfae",
+      "parent_shas": [
+        "eeb7f6038afd8cadf362fa68099c089a0144a80e8054fb1529f8381b03540425"
+      ],
+      "generation": 4,
+      "fitness": 0.9962,
+      "training_task_score": 1.0,
+      "skill_md_lines": 14,
+      "must_pass_ok": true
+    }
+  ],
+  "exported_sha256": "fbe0b969dc4b4aea3aec5a0fc0f3920e47a00c8fc06ada3e419d2935f3c9adf6",
+  "evolution_simulated_usd": 0.082444,
+  "holdout": {
+    "no_skill_score": 0.0,
+    "cold": {
+      "mean_task_score": 1.0,
+      "mean_lift": 1.0,
+      "incremental_simulated_usd": 0.0126
+    },
+    "warm": {
+      "mean_task_score": 1.0,
+      "mean_lift": 1.0,
+      "incremental_simulated_usd": 0.0
+    }
+  },
+  "model_api_calls": 0
+}

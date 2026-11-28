@@ -1,87 +1,111 @@
 <div align="center">
 
-<img src="./assets/banner.svg" alt="Skill-DGM — 面向 Agent Skills 的达尔文哥德尔机" width="96%" />
+<img src="./assets/banner.svg" alt="Skill-DGM — Darwin Gödel Machine for Agent Skills" width="96%" />
 
-<br />
+<p>输入一个标准 Skill 和一组任务，评测每次修改，导出通过必过任务的最佳版本。</p>
 
-<p>
-  <strong>告别手工微调易碎的 <code>SKILL.md</code> 提示词。把真实失败轨迹自动编译成会自我进化、脚本固化、实证瘦身的标准化 Agent Skill —— 零污染导出，即插即用于 Claude Code、Codex、Cursor、Antigravity 等任意支持 Skill 规范的 Agent。</strong>
-</p>
+<p><a href="./README.md">English</a> · <strong>简体中文</strong></p>
 
-<p>
-  <a href="./README.md">English</a> | <strong>简体中文</strong>
-</p>
+<a href="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml/badge.svg" /></a>
+<img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB" />
+<a href="./LICENSE"><img alt="Apache 2.0" src="https://img.shields.io/badge/License-Apache_2.0-238636" /></a>
 
-<p>
-  <a href="#-30-秒快速体验">
-    <img alt="30 秒快速体验" src="https://img.shields.io/badge/⚡_30秒快速体验-本地零Key跑通进化树-059669?style=for-the-badge" />
-  </a>
-  &nbsp;
-  <a href="./SPEC.md">
-    <img alt="v3 协议规范" src="https://img.shields.io/badge/📖_v3_协议规范-4大不可变同构原语-2563EB?style=for-the-badge" />
-  </a>
-  &nbsp;
-  <a href="https://github.com/JoeJiang-927117/Super-Knowledge-Base">
-    <img alt="姐妹项目 ZHIXU" src="https://img.shields.io/badge/🧠_生态姐妹项目-ZHIXU_知序知识库-7C3AED?style=for-the-badge" />
-  </a>
-</p>
-
-<p>
-  <a href="#为什么需要-skill-dgm">核心痛点</a> ·
-  <a href="#-2-秒实测进化效果">实测效果</a> ·
-  <a href="#-横向对比">横向对比</a> ·
-  <a href="#-v3-核心架构">架构设计</a> ·
-  <a href="#-30-秒快速体验">快速上手</a> ·
-  <a href="#-local-first-agent-开源生态矩阵">关联生态（知序 ZHIXU）</a> ·
-  <a href="#-开源协议">Apache-2.0 协议</a>
-</p>
-
-<p>
-  <a href="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/JoeJiang-927117/Skill-DGM/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="./LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-2563EB?style=flat-square" /></a>
-  <a href="https://github.com/JoeJiang-927117/Skill-DGM/releases/latest"><img alt="Release" src="https://img.shields.io/badge/Release-v0.1.0-059669?style=flat-square" /></a>
-  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" />
-  <img alt="Standard SKILL.md" src="https://img.shields.io/badge/规范兼容-标准_SKILL.md-0EA5E9?style=flat-square" />
-  <img alt="Compatible Runtimes" src="https://img.shields.io/badge/生态兼容-Claude_Code_%7C_Codex_%7C_Cursor_%7C_Antigravity-4F46E5?style=flat-square" />
-  <img alt="Zero Pollution" src="https://img.shields.io/badge/产物导出-零污染标准目录-10B981?style=flat-square" />
-  <a href="https://github.com/JoeJiang-927117/Skill-DGM/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/JoeJiang-927117/Skill-DGM?style=flat-square&color=F59E0B" /></a>
-</p>
+[快速开始](#quick-start) · [实测数据](#benchmark) · [模型接入](#providers) · [协议规范](./SPEC.md)
 
 </div>
 
----
+Skill-DGM 从 `SKILL.md`、辅助脚本和评测基准出发，记录每一版 Skill 的得分和修改原因。在 CSV 示例中，进化器先把日期处理写成带单测的脚本，再尝试逐段删除说明文字。归档保留所有已接受的快照，可以查看谱系，也可以导出任意指定版本。
 
-## 为什么需要 Skill-DGM？
+<a id="quick-start"></a>
 
-Sakana AI 提出的 **Darwin Gödel Machine（达尔文哥德尔机，DGM）** 证明了智能体可以通过“开放式进化归档树 + 经验评测验证”实现递归自我进化。但原版 DGM 直接改写整个 Coding Agent 底层源码，**成本高、易改崩，且进化成果被死锁在单一框架里**。
+## 快速开始
 
-与此同时，Claude Code、Codex、Cursor、Antigravity 等主流 Agent 已广泛采用标准化的 **Agent Skills（`SKILL.md` + `scripts/` + `references/`）** —— 但今天的 Skill 仍是静态文档：**写完即腐化、越补规则越臃肿、踩过的坑永远不会自动长记性**。
+需要 Python 3.11+ 和能挂载本地工作目录的 Linux Docker 守护进程。以下示例使用 Mock runner，全程在本地执行。
 
-**Skill-DGM 把 DGM 的自进化范式下沉到标准 Skill 层**：
-
-- **超越纯 Prompt 调优（`SCRIPTIFY` 脚本固化）**：遇到 LLM 反复出错的确定性步骤（编码、日期、格式校验），不是无限追加规则，而是自动抽离成 `scripts/` 确定性代码并附带零 Token 消耗的 L1 单元测试。
-- **科学防膨胀（`ABLATE` 实证消融）**：每产出阶段性冠军 Skill，自动按段落做**留一法消融评测**——删掉后分数不降的“搭便车废话”直接永久切除。
-- **抗噪声与防作弊**：引入 **No-Skill Baseline 净增益（Lift）**、`must_pass` 回归门禁、多 Trial 方差惩罚，以及对进化引擎完全不可见的 `holdout` 泛化集。
-- **资产零污染导出**：所有归档树、缓存、轨迹和反面记忆全部隔离在外部 `.skill-dgm/`，任意节点导出即 100% 合规的标准 Skill 目录。
-- **同构自指元进化（真正的 DGM）**：Phase 3 计划将进化器建模为标准 Meta-Skill（`skill-evolver/SKILL.md`），用 `roi_gain_per_dollar`（每美元净提分）在同一套四原语内核上递归进化。
-
----
-
-## ⚡ 2 秒实测进化效果
-
-在仓库自带的 `csv-cleaner-skill` 示例上运行 `skill-dgm evolve`：从存在冗余段落、0 脚本的初始 Skill（`task=0.429`）出发，自动完成 **`SCRIPTIFY`（生成脚本与 L1 单测 → `1.000`）** 与 **`ABLATE`（精准切除冗余段落瘦身至 13 行 → 未知 `holdout` 集 `1.000`）**：
-
-```text
-=== Skill-DGM Lineage Archive ===
-└── gen0 c185f6a2 fit=0.510 task=0.429 lift=+0.500 lines=15 scripts=0 [SPEC]
-    └── gen1 eeb7f603 fit=0.996 task=1.000 lift=+1.000 lines=18 scripts=2 [SPEC]
-        ├── gen2 fbe0b969 fit=0.996 task=1.000 lift=+1.000 lines=13 scripts=2 [BEST SPEC]
-        └── gen4 682f8f57 fit=0.996 task=1.000 lift=+1.000 lines=14 scripts=2 [SPEC]
-
-Exported clean standard Skill 'csv-cleaner' (fbe0b969, fitness=0.9964) -> ./dist/csv-cleaner-skill
+```bash
+git clone https://github.com/JoeJiang-927117/Skill-DGM.git
+cd Skill-DGM
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+docker pull python:3.12-slim
 ```
 
----
+```bash
+skill=examples/csv-cleaner-skill
+bench=examples/csv-cleaner-bench/bench.yaml
+state=.skill-dgm/csv-demo
+
+skill-dgm lint "$skill" --bench "$bench"
+skill-dgm evolve "$skill" --bench "$bench" --runner mock --generations 4 --state-dir "$state"
+skill-dgm tree --state-dir "$state"
+skill-dgm report --state-dir "$state" -o evolution-report.svg
+skill-dgm export --state-dir "$state" --best -o dist/csv-cleaner-skill
+skill-dgm eval dist/csv-cleaner-skill --bench "$bench" --split holdout --state-dir "$state"
+```
+
+<a id="benchmark"></a>
+
+## CSV 示例实测
+
+2026-11-28，在全新状态目录中使用 **Mock runner、启发式变异器和 Docker** 跑了 4 代。基准含 2 道训练题和 1 道留出题。下表列出冠军所在分支的三个快照。
+
+| 快照 | 变更 | 训练任务得分 | `SKILL.md` 行数 |
+| --- | --- | ---: | ---: |
+| `c185f6a2` | 初始 Skill | 0.429 | 15 |
+| `eeb7f603` | 增加清洗脚本和单测 | 1.000 | 18 |
+| `fbe0b969` | 删除冗余段落，导出冠军 | 1.000 | 13 |
+
+冠军在留出题上得 **1.000**，同题无 Skill 对照为 **0.000**。重复评测得到相同结果，新增模拟费用从 0.012600 美元降至 0。这里验证的是本地评测流程；真实服务的模型表现和价格需要单独测量。
+
+[机器可读运行记录](./docs/benchmarks/csv-cleaner-mock.json) · [基准定义](./examples/csv-cleaner-bench/bench.yaml)
+
+## 内置示例
+
+| Skill | 评测内容 |
+| --- | --- |
+| [CSV 清洗](./examples/csv-cleaner-skill) | 文件断言、脚本与单测生成、段落消融 |
+| [JSON 配置迁移](./examples/json-migrator-skill) | 读取目录夹具，使用命令评分器检查迁移结果 |
+
+<details>
+<summary>实验恢复、费用和覆盖导出</summary>
+
+运行与复现实验时请留意以下行为。
+
+- `--budget` 按本次调用返回的用量估算费用。零预算不会启动模型调用。单次请求（外部 CLI 为一次调用）可能越过剩余额度，随后停止。缓存保留原始费用，本次命中费用为零。Mock 的费用为模拟值。
+- `eval --split holdout` 在启用基线时对同一批留出题运行无 Skill 对照。关闭基线后，Lift 显示为 `N/A`。执行失败的轨迹保存在状态目录的 `failures/`，下次会重新评测。
+- `evolve` 恢复时核对模型、基准和评分输入。更换实验或从缺少实验标识的旧归档开始时，请使用新的 `--state-dir`。旧归档仍可查看和导出。
+- `export --best` 要求快照通过全部必过任务。按 SHA 可导出诊断样本。替换已有的非空导出目录时，显式传入 `--overwrite`。
+
+</details>
+
+<a id="providers"></a>
+
+## 模型接入
+
+内置零额外依赖的 **OpenAI 兼容接口适配器**（详见 [`.env.example`](./.env.example)）：
+
+```bash
+export SKILL_DGM_BASE_URL="https://api.deepseek.com/v1"
+# 在环境的密钥设置中绑定 SKILL_DGM_API_KEY
+# 将 SKILL_DGM_MODEL 设为账户当前可用的模型 ID
+
+# 真实多轮工具调用 Agent + 真实 LLMMutator
+skill-dgm evolve ./examples/csv-cleaner-skill \
+  --bench ./examples/csv-cleaner-bench/bench.yaml \
+  --runner openai \
+  --mutator llm \
+  --generations 10 \
+  --budget 2.0 \
+  --state-dir .skill-dgm/provider-run
+
+# Claude Code 需在本地 SKILL_DGM_CLAUDE_IMAGE 镜像中安装 CLI，
+# 设置 ANTHROPIC_API_KEY，并在所用 bench 中显式配置 network: allow。
+skill-dgm evolve ./examples/csv-cleaner-skill \
+  --bench ./path/to/network-enabled-bench.yaml \
+  --runner claude-code \
+  --mutator llm
+```
 
 ## 🔍 横向对比
 
@@ -99,7 +123,7 @@ Exported clean standard Skill 'csv-cleaner' (fbe0b969, fitness=0.9964) -> ./dist
 
 ## 🧬 v3 核心架构
 
-整个系统收束为 **4 个不可变同构原语** 与 **6 级成本漏斗**（把 90% 无效变异挡在消耗 LLM Token 之前）：
+整个系统收束为 **4 个不可变同构原语** 与 **6 级成本漏斗**：
 
 ```text
 ┌───────────────────┐     沙盒评测     ┌───────────────────┐
@@ -120,62 +144,6 @@ Exported clean standard Skill 'csv-cleaner' (fbe0b969, fitness=0.9964) -> ./dist
 ```
 
 完整 JSON/YAML 协议规范见 **[SPEC.md](./SPEC.md)**。
-
----
-
-## 🚀 30 秒快速体验
-
-运行 Skill 脚本和脚本自测需要本地 Linux Docker 守护进程，并能挂载任务目录。
-
-```bash
-git clone https://github.com/JoeJiang-927117/Skill-DGM.git
-cd Skill-DGM
-pip install -e .
-docker pull python:3.12-slim
-
-# 1. 对任意标准 Skill 跑 L0 静态生态检查 + L1 脚本单测
-skill-dgm lint ./examples/csv-cleaner-skill
-
-# 2. 本地零 API Key 跑通完整自进化闭环（Mock 演示模式）
-skill-dgm evolve ./examples/csv-cleaner-skill \
-  --bench ./examples/csv-cleaner-bench/bench.yaml \
-  --runner mock \
-  --generations 4
-
-# 3. 查看达尔文进化树并导出 SVG 可视化进化曲线
-skill-dgm tree --state-dir .skill-dgm
-skill-dgm report --state-dir .skill-dgm -o ./evolution-report.svg
-
-# 4. 零污染导出最优标准 Skill
-skill-dgm export --state-dir .skill-dgm --best -o ./dist/csv-cleaner-skill
-```
-
-### 接入真实大模型（DeepSeek / OpenAI / 通义千问 / Ollama / Claude Code）
-
-内置零额外依赖的 **OpenAI 兼容接口适配器**（详见 [`.env.example`](./.env.example)）：
-
-```bash
-export SKILL_DGM_BASE_URL="https://api.deepseek.com/v1"
-export SKILL_DGM_API_KEY="sk-..."
-export SKILL_DGM_MODEL="deepseek-chat"
-
-# 真实多轮工具调用 Agent + 真实 LLMMutator
-skill-dgm evolve ./examples/csv-cleaner-skill \
-  --bench ./examples/csv-cleaner-bench/bench.yaml \
-  --runner openai \
-  --mutator llm \
-  --generations 10 \
-  --budget 2.0
-
-# Claude Code 需在本地 SKILL_DGM_CLAUDE_IMAGE 镜像中安装 CLI，
-# 设置 ANTHROPIC_API_KEY，并在所用 bench 中显式配置 network: allow。
-skill-dgm evolve ./examples/csv-cleaner-skill \
-  --bench ./path/to/network-enabled-bench.yaml \
-  --runner claude-code \
-  --mutator llm
-```
-
----
 
 ## 🧠 Local-First Agent 开源生态矩阵
 
